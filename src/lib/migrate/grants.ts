@@ -133,16 +133,22 @@ export async function authenticate(request: Request, resource: string): Promise<
 /** 道具の呼び出しを 1 回記録する。回数の上限を超えていたら、理由つきで断る */
 export async function recordCall(principal: Principal, tool: string): Promise<void> {
   const pool = await db();
+  // 数える・記録する・最後に使った時刻を書く、を 1 回の往復で済ませる（AI 秘書のサーバーが遠くても、待たせない）
   const r = await pool.query<{ minute: number; day: number }>(
-    `select count(*) filter (where at > now() - interval '1 minute')::int as minute, count(*)::int as day
-     from migrate_grant_calls where grant_id = $1 and at > now() - interval '1 day'`,
-    [principal.grantId],
+    `with c as (
+       select count(*) filter (where at > now() - interval '1 minute')::int as minute, count(*)::int as day
+       from migrate_grant_calls where grant_id = $1 and at > now() - interval '1 day'
+     ), ins as (
+       insert into migrate_grant_calls (grant_id, tool) select $1, $2 from c where c.minute < $3 and c.day < $4 returning 1
+     ), upd as (
+       update migrate_grants set last_used_at = now() where id = $1 and exists (select 1 from ins) returning 1
+     )
+     select c.minute, c.day from c`,
+    [principal.grantId, tool.slice(0, 60), PER_MINUTE, PER_DAY],
   );
   const { minute = 0, day = 0 } = r.rows[0] ?? {};
   if (minute >= PER_MINUTE) throw new UserError(`呼び出しが多すぎます（1 分に ${PER_MINUTE} 回まで）。少し待ってから呼んでください`);
   if (day >= PER_DAY) throw new UserError(`今日の呼び出しの上限（${PER_DAY} 回）に達しました`);
-  await pool.query("insert into migrate_grant_calls (grant_id, tool) values ($1, $2)", [principal.grantId, tool.slice(0, 60)]);
-  await pool.query("update migrate_grants set last_used_at = now() where id = $1", [principal.grantId]);
   // 古い記録を、ときどき片づける
   if (Math.random() < 0.02) await pool.query(`delete from migrate_grant_calls where at < now() - interval '${KEEP_DAYS} days'`).catch(() => {});
 }
