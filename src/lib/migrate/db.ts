@@ -231,6 +231,60 @@ const MIGRATIONS: string[] = [
       alter table migrate_services add column if not exists unsub_state text not null default ''; -- done＝こちらで止めた／manual＝利用者が自分で止める
       alter table migrate_services add column if not exists unsub_url text not null default '';   -- 自分で止めるときに開くページ（メールに書かれていたもの）
   `,
+  // 9：AI 秘書と進める、登録アドレスの移し替え（利用者が画面で始める。時間の決まった 1 回分が migrate_moves の 1 行）
+  `
+      create table if not exists migrate_moves (
+        id uuid primary key default gen_random_uuid(),
+        user_id uuid not null references migrate_users(id) on delete cascade,
+        new_mailbox_id uuid not null references migrate_mailboxes(id) on delete cascade,  -- 移し先のアドレス
+        grant_id uuid not null references migrate_grants(id) on delete cascade,           -- いっしょに進める AI 秘書（このつながりだけが、確認メールを受け取れる）
+        created_at timestamptz not null default now(),
+        expires_at timestamptz not null,
+        ended_at timestamptz
+      );
+      create index if not exists migrate_moves_user on migrate_moves (user_id, created_at desc);
+      create table if not exists migrate_move_tasks (
+        id uuid primary key default gen_random_uuid(),
+        move_id uuid not null references migrate_moves(id) on delete cascade,
+        user_id uuid not null references migrate_users(id) on delete cascade,
+        service_id uuid not null references migrate_services(id) on delete cascade,
+        position integer not null,
+        state text not null default 'todo',     -- todo／started（AI 秘書が進めている）／changed（変えたと報告）／needs_user（利用者の手が要る）／failed
+        started_at timestamptz,                 -- 確認メールを待つ窓の始まり
+        begins integer not null default 0,      -- 窓を開いた回数（開き直しを、際限なくさせない）
+        finished_at timestamptz,
+        note text not null default '',          -- AI 秘書からの報告（短い文）
+        unique (move_id, service_id)
+      );
+      -- 確認メールから AI 秘書へ値を渡した記録（渡した値そのものは残さない）
+      create table if not exists migrate_relays (
+        id bigint generated always as identity primary key,
+        task_id uuid not null references migrate_move_tasks(id) on delete cascade,
+        user_id uuid not null references migrate_users(id) on delete cascade,
+        grant_id uuid,                          -- どの AI 秘書に渡したか
+        message_key text not null,              -- どのメールかの見分け（ハッシュ。同じメールを二度渡さない）
+        kind text not null,                     -- code／link／notice（届いたことだけ知らせた）／skip（条件に合わず、見送った）
+        at timestamptz not null default now(),
+        unique (task_id, message_key)
+      );
+  `,
+  // 10：AI 秘書が自分から提案するための覚え書き（利用者の要望と、「今はいい」と言われた提案）
+  `
+      create table if not exists migrate_wishes (
+        id uuid primary key default gen_random_uuid(),
+        user_id uuid not null references migrate_users(id) on delete cascade,
+        text text not null,                     -- 利用者の要望（AI 秘書が、会話で聞いて書いた短い文）
+        grant_id uuid,                          -- どの AI 秘書が書いたか
+        created_at timestamptz not null default now()
+      );
+      create index if not exists migrate_wishes_user on migrate_wishes (user_id, created_at);
+      create table if not exists migrate_snoozes (
+        user_id uuid not null references migrate_users(id) on delete cascade,
+        key text not null,                      -- 提案・質問の見分け（advise.ts の key）
+        until timestamptz not null,             -- この時刻まで、出さない
+        primary key (user_id, key)
+      );
+  `,
 ];
 
 async function migrate(pool: Pool): Promise<void> {

@@ -25,7 +25,11 @@ class ServerError extends Error {}
 async function call(token: string, path: string): Promise<unknown> {
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(`${API}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) });
-    if (res.ok) return res.json();
+    if (res.ok) {
+      // 当てはまるメールが 1 通も無いとき、Gmail は中身が空の返事を返すことがある（fields で絞っているため）。空は「何も無い」として扱う
+      const text = await res.text();
+      return text.trim() ? JSON.parse(text) : {};
+    }
     const body = await res.text().catch(() => "");
     const limited = res.status === 429 || (res.status === 403 && /rateLimit|quota/i.test(body));
     if ((limited || res.status >= 500) && attempt < 2) {
@@ -48,6 +52,23 @@ export async function messageHeaders(token: string, id: string, names: string[])
   const out: Record<string, string[]> = {};
   for (const h of m.payload?.headers ?? []) (out[h.name.toLowerCase()] ??= []).push(h.value);
   return out;
+}
+
+/** 検索に当たったメールの番号を、新しい順に返す */
+export async function searchIds(token: string, q: string, max: number): Promise<string[]> {
+  const list = (await call(token, `/messages?${new URLSearchParams({ q, maxResults: String(max), fields: "messages/id" })}`)) as { messages?: { id: string }[] };
+  return (list.messages ?? []).map((m) => m.id);
+}
+
+/**
+ * メール 1 通を、本文つきで読む。使うのは、利用者が始めたアドレス変更の確認メールを読むときだけ（confirm.ts・move.ts）。
+ * ふだんの調べでは、本文は読まない
+ */
+export async function messageFull(token: string, id: string): Promise<{ at: number; headers: Record<string, string[]>; payload: unknown }> {
+  const m = (await call(token, `/messages/${encodeURIComponent(id)}?format=full&fields=internalDate,payload`)) as { internalDate?: string; payload?: { headers?: { name: string; value: string }[] } };
+  const headers: Record<string, string[]> = {};
+  for (const h of m.payload?.headers ?? []) (headers[h.name.toLowerCase()] ??= []).push(h.value);
+  return { at: Number(m.internalDate) || 0, headers, payload: m.payload };
 }
 
 async function readHeader(token: string, id: string): Promise<Header | null> {

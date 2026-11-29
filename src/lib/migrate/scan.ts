@@ -304,8 +304,11 @@ export async function resetScan(userId: string, mailboxId: string): Promise<void
 function reason(err: unknown): string {
   if (err instanceof UserError) return err.message;
   if ((err as { authenticationFailed?: boolean })?.authenticationFailed) return "メールに入れませんでした。もう一度つなぎ直してください";
-  return "読み取りが途中で止まりました。「調べる」でもう一度、続きから進めます";
+  return INTERRUPTED;
 }
+
+/** 理由の分からない中断のときに出す文。これで止まったものは、見張りが 1 日 1 回、自動でやり直す */
+const INTERRUPTED = "読み取りが途中で止まりました。「調べる」でもう一度、続きから進めます";
 
 /**
  * 調べを進める（サーバーの中だけから呼ぶ。持ち主の確かめは、調べる印を付ける requestScan で済んでいる）。
@@ -386,11 +389,14 @@ export async function runScan(mailboxId: string, deadline: number): Promise<"don
 export async function runPending(deadline: number): Promise<{ pending: number; more: boolean }> {
   const pool = await db();
   // 「やめたい」印の付いたアドレスは、1 日 1 回、自動で新しく届いた分を調べる（移したあとも届いていないか見張るため）。
-  // つながりが切れているもの・止まった理由が残っているものは、自動では動かさない
+  // つながりが切れているもの・ログインできなかったものは、自動では動かさない。
+  // 理由の分からない中断で止まったものは、1 日 1 回だけ、自動でやり直す（一時的な不調で、見張りが止まったままにならないように）
   await pool.query(
-    `update migrate_mailboxes set requested = true
-     where retiring and not requested and user_id is not null and token_enc <> '' and error = ''
+    `update migrate_mailboxes set requested = true, error = ''
+     where retiring and not requested and user_id is not null and token_enc <> ''
+       and (error = '' or (error = $1 and (progress_at is null or progress_at < now() - interval '${WATCH_INTERVAL}')))
        and last_scan is not null and last_scan < now() - interval '${WATCH_INTERVAL}'`,
+    [INTERRUPTED],
   );
   const rows = (
     await pool.query<{ id: string }>(

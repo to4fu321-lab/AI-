@@ -226,7 +226,7 @@ export function AuthorizeApp() {
               )}
             </section>
 
-            <div className="flex flex-wrap gap-3 pb-8">
+            <div className="flex flex-wrap gap-3 pb-28">
               <button
                 type="button"
                 className={primary}
