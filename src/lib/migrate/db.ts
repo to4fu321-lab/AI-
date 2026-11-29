@@ -268,6 +268,23 @@ const MIGRATIONS: string[] = [
         unique (task_id, message_key)
       );
   `,
+  // 10：AI 秘書が自分から提案するための覚え書き（利用者の要望と、「今はいい」と言われた提案）
+  `
+      create table if not exists migrate_wishes (
+        id uuid primary key default gen_random_uuid(),
+        user_id uuid not null references migrate_users(id) on delete cascade,
+        text text not null,                     -- 利用者の要望（AI 秘書が、会話で聞いて書いた短い文）
+        grant_id uuid,                          -- どの AI 秘書が書いたか
+        created_at timestamptz not null default now()
+      );
+      create index if not exists migrate_wishes_user on migrate_wishes (user_id, created_at);
+      create table if not exists migrate_snoozes (
+        user_id uuid not null references migrate_users(id) on delete cascade,
+        key text not null,                      -- 提案・質問の見分け（advise.ts の key）
+        until timestamptz not null,             -- この時刻まで、出さない
+        primary key (user_id, key)
+      );
+  `,
 ];
 
 async function migrate(pool: Pool): Promise<void> {

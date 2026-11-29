@@ -13,6 +13,7 @@ import { hasLlm } from "@/lib/migrate/llm";
 import { kick, requestScan, resetScan, runScan, selfOrigin, stopScan } from "@/lib/migrate/scan";
 import type { AppState } from "@/lib/migrate/types";
 import { skipUnused, stopAds } from "@/lib/migrate/unsubscribe";
+import { listWishes, removeWish } from "@/lib/migrate/wishes";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -103,6 +104,12 @@ const ACTIONS: Record<string, (user: User, b: Body, request: Request) => Promise
     return { ok: true };
   },
 
+  /** AI 秘書が覚えた要望を、消す */
+  async wishDelete(user, b) {
+    await removeWish(user.id, b.id);
+    return { ok: true };
+  },
+
   /** 広告だけのサービスの配信を、まとめて止める */
   async stopAds(user, b) {
     return stopAds(user.id, b.except);
@@ -158,14 +165,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
       user = await currentUser(request);
     } catch (e) {
       // データベースの設定がまだのときも画面は開けるようにして、何が足りないかを見せる
-      if (action === "state" && e instanceof UserError) return json({ setup: { ...setup, db: false }, user: null, mailboxes: [], services: [], grants: [], move: null, mcpUrl: null } satisfies AppState);
+      if (action === "state" && e instanceof UserError) return json({ setup: { ...setup, db: false }, user: null, mailboxes: [], services: [], grants: [], move: null, wishes: [], mcpUrl: null } satisfies AppState);
       throw e;
     }
 
     /** 画面に出すもの一式（ログインしていなければ、空で返す） */
     if (action === "state") {
-      if (!user) return json({ setup, user: null, mailboxes: [], services: [], grants: [], move: null, mcpUrl: null } satisfies AppState);
-      return json({ setup: { ...setup, tokenKey: tokenKeyConfigured(), llm: hasLlm() }, user: { email: user.email, name: user.name }, ...(await loadLedger(user.id)), grants: await listGrants(user.id), move: await loadMove(user.id), mcpUrl: ((o) => (o ? resourceUrl(o) : null))(selfOrigin(request)) } satisfies AppState);
+      if (!user) return json({ setup, user: null, mailboxes: [], services: [], grants: [], move: null, wishes: [], mcpUrl: null } satisfies AppState);
+      return json({ setup: { ...setup, tokenKey: tokenKeyConfigured(), llm: hasLlm() }, user: { email: user.email, name: user.name }, ...(await loadLedger(user.id)), grants: await listGrants(user.id), move: await loadMove(user.id), wishes: await listWishes(user.id), mcpUrl: ((o) => (o ? resourceUrl(o) : null))(selfOrigin(request)) } satisfies AppState);
     }
 
     if (action === "logout") {

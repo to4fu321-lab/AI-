@@ -812,6 +812,9 @@ function AgentsPanel({ state, origin, reload, setError }: { state: AppState; ori
           <li>この画面と同じログインで、見せるアドレスを選んで「許可する」</li>
         </ol>
         <code className="mt-2 block break-all rounded bg-white/70 p-2 dark:bg-black/30">{url}</code>
+        <p className="mt-2 font-black">AI 秘書に、自分から提案させる</p>
+        <p className="mt-1">つないだあと、AI 秘書に 1 回、こう頼んでおくと、毎朝ようすを見て、することがあれば教えてくれます。</p>
+        <code className="mt-1 block rounded bg-white/70 p-2 dark:bg-black/30">毎朝、アカウント引っ越しの様子を見て、提案があれば教えて</code>
         <p className="mt-2 text-neutral-500">鍵を貼る必要はありません。Claude Code では <code>claude mcp add --transport http account-migrate {url}</code> のあと、<code>/mcp</code> から許可します。</p>
       </div>
 
@@ -830,6 +833,34 @@ function AgentsPanel({ state, origin, reload, setError }: { state: AppState; ori
           </code>
           <p className="mt-2">鍵は、パスワードと同じように扱ってください。人に見せたり、チャットに貼ったりしないでください。</p>
           <button type="button" className={`${ghost} mt-2`} onClick={() => setIssued(null)}>控えたので閉じる</button>
+        </div>
+      )}
+
+      {state.wishes.length > 0 && (
+        <div className="mt-3 rounded-xl bg-neutral-100 p-3 text-xs dark:bg-neutral-800/60">
+          <p className="font-black">AI 秘書が覚えている、あなたの要望</p>
+          <p className="mt-1 text-neutral-500">会話の中で聞いた要望です。提案は、これに沿って選ばれます。違っていたら、消してください。</p>
+          <ul className="mt-2 space-y-1">
+            {state.wishes.map((w) => (
+              <li key={w.id} className="flex items-start justify-between gap-2">
+                <span className="min-w-0 break-all">{w.text}</span>
+                <button
+                  type="button"
+                  className="shrink-0 font-semibold underline"
+                  onClick={async () => {
+                    try {
+                      await api("wishDelete", { id: w.id });
+                    } catch (e) {
+                      setError(message(e));
+                    }
+                    await reload();
+                  }}
+                >
+                  消す
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
