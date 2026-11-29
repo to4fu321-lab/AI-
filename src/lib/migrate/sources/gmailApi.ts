@@ -25,7 +25,11 @@ class ServerError extends Error {}
 async function call(token: string, path: string): Promise<unknown> {
   for (let attempt = 0; ; attempt++) {
     const res = await fetch(`${API}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) });
-    if (res.ok) return res.json();
+    if (res.ok) {
+      // 当てはまるメールが 1 通も無いとき、Gmail は中身が空の返事を返すことがある（fields で絞っているため）。空は「何も無い」として扱う
+      const text = await res.text();
+      return text.trim() ? JSON.parse(text) : {};
+    }
     const body = await res.text().catch(() => "");
     const limited = res.status === 429 || (res.status === 403 && /rateLimit|quota/i.test(body));
     if ((limited || res.status >= 500) && attempt < 2) {
