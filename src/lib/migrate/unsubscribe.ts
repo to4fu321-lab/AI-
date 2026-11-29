@@ -70,8 +70,17 @@ export interface StopResult {
   remaining: number;
 }
 
+/** 対象を絞る指定（AI 秘書から呼ぶとき用）：見てよいメールボックスと、外すサービスのドメイン */
+export interface Narrow {
+  /** 対象にするメールボックス（null ならすべて） */
+  mailboxIds?: string[] | null;
+  /** 対象から外すドメイン */
+  exceptDomains?: string[];
+}
+const inScope = (s: ServiceRow, n: Narrow | undefined) => (!n?.mailboxIds || n.mailboxIds.includes(s.mailbox_id)) && !n?.exceptDomains?.includes(s.domain);
+
 /** その人の「広告だけ」のサービスの配信を、まとめて止める。except は、止めないもの（利用者が外したもの） */
-export async function stopAds(userId: string, exceptInput: unknown): Promise<StopResult> {
+export async function stopAds(userId: string, exceptInput: unknown, narrow?: Narrow): Promise<StopResult> {
   const except = new Set(Array.isArray(exceptInput) ? exceptInput.slice(0, 500).map((x) => uuid(x)) : []);
   const pool = await db();
   const [services, boxes] = await Promise.all([
@@ -79,7 +88,7 @@ export async function stopAds(userId: string, exceptInput: unknown): Promise<Sto
     pool.query<MailboxRow>("select * from migrate_mailboxes where user_id = $1", [userId]),
   ]);
   // 止めてよいのは、いまの判定で「広告だけ」のもの（判定はサーバーでやり直す。画面から届いた分類は信じない）
-  const targets = services.rows.filter((s) => toService(s).lane === "stop" && !except.has(s.id));
+  const targets = services.rows.filter((s) => toService(s).lane === "stop" && !except.has(s.id) && inScope(s, narrow));
   if (!targets.length) throw new UserError("止められる配信が、見つかりませんでした");
   const batch = targets.slice(0, UNSUB_BATCH);
   const boxById = new Map(boxes.rows.map((b) => [b.id, b]));
@@ -114,11 +123,11 @@ export async function stopAds(userId: string, exceptInput: unknown): Promise<Sto
 }
 
 /** 「使っていない」と判定したサービスを、まとめて「移さない」にする。except は、外したもの */
-export async function skipUnused(userId: string, exceptInput: unknown): Promise<{ skipped: number }> {
+export async function skipUnused(userId: string, exceptInput: unknown, narrow?: Narrow): Promise<{ skipped: number }> {
   const except = new Set(Array.isArray(exceptInput) ? exceptInput.slice(0, 500).map((x) => uuid(x)) : []);
   const pool = await db();
   const services = await pool.query<ServiceRow>("select * from migrate_services where user_id = $1 and status = 'new' and count > 0", [userId]);
-  const ids = services.rows.filter((s) => toService(s).lane === "quit" && !except.has(s.id)).map((s) => s.id);
+  const ids = services.rows.filter((s) => toService(s).lane === "quit" && !except.has(s.id) && inScope(s, narrow)).map((s) => s.id);
   if (!ids.length) return { skipped: 0 };
   const r = await pool.query("update migrate_services set status = 'skip', status_at = now(), updated_at = now() where user_id = $1 and id = any($2) and status = 'new'", [userId, ids]);
   return { skipped: r.rowCount ?? 0 };
