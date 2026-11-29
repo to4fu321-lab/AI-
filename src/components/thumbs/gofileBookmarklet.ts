@@ -60,8 +60,8 @@ function grab(){
 function step(){
   round++;
   still=grab()?0:still+1;
-  box.textContent='🔎 Gofile のリンクを集めています… '+n+' 件（'+round+'/30）';
-  if(round<30&&still<5){window.scrollBy(0,Math.round(innerHeight*0.9));setTimeout(step,1300);return;}
+  box.textContent='🔎 Gofile のリンクを集めています… '+n+' 件（'+round+'/90）';
+  if(round<90&&still<8){window.scrollBy(0,Math.round(innerHeight*0.9));setTimeout(step,1300);return;}
   box.remove();
   var list=Object.keys(ids);
   if(!list.length){alert('Gofile のリンクが見つかりませんでした（検索結果が表示されてから、もう一度押してください）');return;}
