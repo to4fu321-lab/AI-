@@ -21,7 +21,7 @@ import { fetchPublicJson, isFetchableUrl } from "./netguard";
  *  - 戻り先は、登録と 1 文字も違わないものだけ（自分の PC の中に戻るものだけ、ポート番号の違いを許す）
  *  - 引換券は 1 回かぎり。2 回使われたら、1 回目で出した合言葉も取り消す
  *  - refresh は使うたびに取り替える。取り替え済みのものがもう一度使われたら、盗まれた印として、つながりごと取り消す
- *    （取り替えの直後の数秒だけは、同じ相手が同時に 2 回送っただけとみなして、断るだけにする）
+ *    （取り替えの直後の 1 分だけは、返事が届かなかったやり直しと見て、もう一度、新しい合言葉を出す）
  *  - 合言葉には宛先（この MCP サーバーの URL）を結び付け、宛先の違う合言葉は受け付けない
  */
 
@@ -37,7 +37,7 @@ const REQUEST_SECONDS = 600;
 /** 1 人が OAuth でつなげる AI 秘書の数。超えたら、いちばん長く使っていないものから自動で取り消す（つなぎ直すたびに 1 本増えるため） */
 export const MAX_OAUTH_GRANTS = 20;
 /** 取り替えた直後、同じ refresh がもう一度届いても「同時に 2 回送っただけ」とみなす秒数 */
-const REUSE_GRACE_SECONDS = 10;
+const REUSE_GRACE_SECONDS = 60;
 /** 取り替え済みの refresh を、使い回しの見張りのために残しておく日数 */
 const USED_REFRESH_DAYS = 7;
 /** CIMD の文書の控えを使い回す時間 */
@@ -485,33 +485,54 @@ async function exchangeCode(form: URLSearchParams, clientId: string): Promise<To
   return result;
 }
 
+/** 1 本のつながりで、1 時間に取り替えられる回数（合言葉の期限は 1 時間なので、ふつうは 1 時間に 1 回） */
+const REFRESH_PER_HOUR = 30;
+
+/**
+ * refresh を、新しい合言葉に取り替える。
+ *
+ * 相手（AI 秘書のサーバー）は、返事が数秒遅いだけで「失敗」と見なすことがある。そこで：
+ * - 通信の往復を 1 回で済ませる（確かめる・印を付ける・新しい合言葉を置く、を 1 つの文で行う）
+ * - 取り替えた直後（REUSE_GRACE_SECONDS 秒）に同じ refresh がもう一度届いたら、返事が届かなかったやり直しと見て、
+ *   もう一度、新しい合言葉を出す（断ると、相手の手元には使えない古い合言葉しか残らず、つなぎ直しになる）
+ * - それより後に届いたら、盗まれた印として、つながりごと取り消す
+ */
 async function refresh(form: URLSearchParams, clientId: string): Promise<TokenResponse> {
   const token = one(form, "refresh_token") ?? "";
   if (!token) throw new OAuthError("invalid_request", "refresh_token is required");
-  const result = await transaction(async (c): Promise<TokenResponse | null> => {
-    const r = await c.query<{ grant_id: string; used_at: Date | null; just_used: boolean; live: boolean; client_id: string | null; revoked: boolean }>(
-      `select t.grant_id, t.used_at, t.used_at > now() - make_interval(secs => ${REUSE_GRACE_SECONDS}) as just_used, t.expires_at > now() as live, g.client_id, g.revoked_at is not null as revoked
-       from migrate_oauth_tokens t join migrate_grants g on g.id = t.grant_id where t.token_hash = $1 and t.kind = 'refresh' for update of t`,
-      [sha(token)],
-    );
-    const row = r.rows[0];
-    if (!row || row.revoked) return null;
-    if (row.used_at) {
-      // 取り替え済みの refresh がもう一度使われた。盗まれた印として、つながりごと取り消す。
-      // 取り替えの直後だけは、同じ相手が同時に 2 回送っただけとみなして、断るだけにする（つながりは残す）
-      if (!row.just_used) await killGrant(c, row.grant_id);
-      return null;
-    }
-    if (!row.live || row.client_id !== clientId) return null;
-    // 1 本のつながりで取り替えられる回数に上限を付ける（合言葉の期限は 1 時間なので、ふつうは 1 時間に 1 回）
-    if (!(await throttle(`refresh|${row.grant_id}`, 30, 3600))) throw new OAuthError("temporarily_unavailable", "too many refreshes, try again later", 429);
-    // 取り替え済みの印を付ける。使い回しの見張りのために、しばらくだけ残す
-    await c.query(`update migrate_oauth_tokens set used_at = now(), expires_at = least(expires_at, now() + make_interval(days => ${USED_REFRESH_DAYS})) where token_hash = $1`, [sha(token)]);
-    await c.query("update migrate_oauth_clients set last_used_at = now() where client_id = $1", [clientId]);
-    return issue(c, row.grant_id);
-  });
-  if (!result) throw invalidGrant();
-  return result;
+  const access = random("mga_");
+  const next = random("mgr_");
+  const r = await (await db()).query<{ grant_id: string; used: boolean; just_used: boolean; live: boolean; revoked: boolean; client_id: string | null; recent: number; issued: number }>(
+    `with t as (
+       select t.token_hash, t.grant_id, t.used_at, t.expires_at > now() as live,
+              coalesce(t.used_at > now() - make_interval(secs => $7::int), false) as just_used,
+              g.client_id, g.revoked_at is not null as revoked,
+              (select count(*)::int from migrate_oauth_tokens c where c.grant_id = t.grant_id and c.kind = 'refresh' and c.created_at > now() - interval '1 hour') as recent
+       from migrate_oauth_tokens t join migrate_grants g on g.id = t.grant_id
+       where t.token_hash = $1 and t.kind = 'refresh' for update of t
+     ), ok as (
+       select * from t where not revoked and live and client_id = $2 and recent < $8::int and (used_at is null or just_used)
+     ), upd as (
+       -- 取り替え済みの印を付ける。使い回しの見張りのために、しばらくだけ残す
+       update migrate_oauth_tokens x set used_at = coalesce(x.used_at, now()), expires_at = least(x.expires_at, now() + make_interval(days => $9::int))
+       from ok where x.token_hash = ok.token_hash returning x.grant_id
+     ), ins as (
+       insert into migrate_oauth_tokens (token_hash, grant_id, kind, expires_at)
+       select v.h, upd.grant_id, v.k, now() + v.ttl
+       from upd, (values ($3::text, 'access', make_interval(secs => $5::int)), ($4::text, 'refresh', make_interval(days => $6::int))) as v(h, k, ttl)
+       returning 1
+     )
+     select t.grant_id, t.used_at is not null as used, t.just_used, t.live, t.revoked, t.client_id, t.recent, (select count(*)::int from ins) as issued from t`,
+    [sha(token), clientId, sha(access), sha(next), ACCESS_SECONDS, REFRESH_DAYS, REUSE_GRACE_SECONDS, REFRESH_PER_HOUR, USED_REFRESH_DAYS],
+  );
+  const row = r.rows[0];
+  if (row?.issued === 2) return { access_token: access, token_type: "Bearer", expires_in: ACCESS_SECONDS, refresh_token: next, scope: SCOPE };
+  if (row && !row.revoked && row.client_id === clientId) {
+    // 取り替えてから時間がたった refresh が、もう一度使われた。盗まれた印として、つながりごと取り消す
+    if (row.used && !row.just_used) await transaction((c) => killGrant(c, row.grant_id));
+    else if (row.live && row.recent >= REFRESH_PER_HOUR) throw new OAuthError("temporarily_unavailable", "too many refreshes, try again later", 429);
+  }
+  throw invalidGrant();
 }
 
 /** 合言葉の取り消し（RFC 7009）。AI 秘書の側で「接続を解除」したときに呼ばれる。つながりごと取り消す */
