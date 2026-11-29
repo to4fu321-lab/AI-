@@ -2528,7 +2528,7 @@ function XHunt({ appOrigin }: { appOrigin: string }) {
         <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-[11px] leading-relaxed text-neutral-400">
           <li>最初の 1 回だけ：下の「コードをコピー」→ ブックマークを作り、名前を「X から Gofile を集める」、URL をコピーしたコードにする</li>
           <li>「𝕏 で最新の Gofile を探す」を押す → X の検索結果が開く（X にログインしておく）</li>
-          <li>結果が出たら、ブックマーク「X から Gofile を集める」を押す → 画面が自動で下へ動いて、Gofile のリンクを集める（30 秒ほど）</li>
+          <li>結果が出たら、ブックマーク「X から Gofile を集める」を押す → 画面が自動で下へ動いて、Gofile のリンクを集める（1〜2 分ほど）</li>
           <li>このアプリが開いて、集めたフォルダを読みます（前に読んだフォルダは読みません）</li>
         </ol>
         <div className="mt-1.5 flex gap-2">
