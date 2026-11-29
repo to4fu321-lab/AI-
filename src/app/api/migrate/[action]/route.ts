@@ -7,6 +7,7 @@ import { disconnect, googleConfigured, tokenKeyConfigured } from "@/lib/migrate/
 import { createGrant, listGrants, revokeGrant } from "@/lib/migrate/grants";
 import { connectImapAccount } from "@/lib/migrate/imapAccount";
 import { loadLedger, setRetiring, updateService } from "@/lib/migrate/ledger";
+import { loadMove, startMove, stopMove } from "@/lib/migrate/move";
 import { authorizationInfo, decideAuthorization, resourceUrl } from "@/lib/migrate/oauth";
 import { hasLlm } from "@/lib/migrate/llm";
 import { kick, requestScan, resetScan, runScan, selfOrigin, stopScan } from "@/lib/migrate/scan";
@@ -91,6 +92,17 @@ const ACTIONS: Record<string, (user: User, b: Body, request: Request) => Promise
     return { redirect: await decideAuthorization(user.id, b.req, b.approve, b.mailboxIds, origin) };
   },
 
+  /** AI 秘書と進める、登録アドレスの移し替えを始める（始められるのは、画面からだけ） */
+  async moveStart(user, b) {
+    return startMove(user.id, b.mailboxId, b.grantId);
+  },
+
+  /** 移し替えを止める */
+  async moveStop(user) {
+    await stopMove(user.id);
+    return { ok: true };
+  },
+
   /** 広告だけのサービスの配信を、まとめて止める */
   async stopAds(user, b) {
     return stopAds(user.id, b.except);
@@ -146,14 +158,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
       user = await currentUser(request);
     } catch (e) {
       // データベースの設定がまだのときも画面は開けるようにして、何が足りないかを見せる
-      if (action === "state" && e instanceof UserError) return json({ setup: { ...setup, db: false }, user: null, mailboxes: [], services: [], grants: [], mcpUrl: null } satisfies AppState);
+      if (action === "state" && e instanceof UserError) return json({ setup: { ...setup, db: false }, user: null, mailboxes: [], services: [], grants: [], move: null, mcpUrl: null } satisfies AppState);
       throw e;
     }
 
     /** 画面に出すもの一式（ログインしていなければ、空で返す） */
     if (action === "state") {
-      if (!user) return json({ setup, user: null, mailboxes: [], services: [], grants: [], mcpUrl: null } satisfies AppState);
-      return json({ setup: { ...setup, tokenKey: tokenKeyConfigured(), llm: hasLlm() }, user: { email: user.email, name: user.name }, ...(await loadLedger(user.id)), grants: await listGrants(user.id), mcpUrl: ((o) => (o ? resourceUrl(o) : null))(selfOrigin(request)) } satisfies AppState);
+      if (!user) return json({ setup, user: null, mailboxes: [], services: [], grants: [], move: null, mcpUrl: null } satisfies AppState);
+      return json({ setup: { ...setup, tokenKey: tokenKeyConfigured(), llm: hasLlm() }, user: { email: user.email, name: user.name }, ...(await loadLedger(user.id)), grants: await listGrants(user.id), move: await loadMove(user.id), mcpUrl: ((o) => (o ? resourceUrl(o) : null))(selfOrigin(request)) } satisfies AppState);
     }
 
     if (action === "logout") {

@@ -50,6 +50,23 @@ export async function messageHeaders(token: string, id: string, names: string[])
   return out;
 }
 
+/** 検索に当たったメールの番号を、新しい順に返す */
+export async function searchIds(token: string, q: string, max: number): Promise<string[]> {
+  const list = (await call(token, `/messages?${new URLSearchParams({ q, maxResults: String(max), fields: "messages/id" })}`)) as { messages?: { id: string }[] };
+  return (list.messages ?? []).map((m) => m.id);
+}
+
+/**
+ * メール 1 通を、本文つきで読む。使うのは、利用者が始めたアドレス変更の確認メールを読むときだけ（confirm.ts・move.ts）。
+ * ふだんの調べでは、本文は読まない
+ */
+export async function messageFull(token: string, id: string): Promise<{ at: number; headers: Record<string, string[]>; payload: unknown }> {
+  const m = (await call(token, `/messages/${encodeURIComponent(id)}?format=full&fields=internalDate,payload`)) as { internalDate?: string; payload?: { headers?: { name: string; value: string }[] } };
+  const headers: Record<string, string[]> = {};
+  for (const h of m.payload?.headers ?? []) (headers[h.name.toLowerCase()] ??= []).push(h.value);
+  return { at: Number(m.internalDate) || 0, headers, payload: m.payload };
+}
+
 async function readHeader(token: string, id: string): Promise<Header | null> {
   const m = (await call(token, `/messages/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Delivered-To&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence&fields=internalDate,labelIds,payload/headers`).catch((e) => {
     if (e instanceof UserError || e instanceof RetryLater) throw e;

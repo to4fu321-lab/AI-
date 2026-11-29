@@ -85,8 +85,8 @@ export function MigrateApp() {
     void start();
   }, [reload]);
 
-  // サーバーが調べている間は、数秒ごとに進み具合を読み直す（画面を閉じても、調べるのはサーバーで続く）
-  const anyScanning = !!state?.mailboxes.some((m) => m.scanning);
+  // サーバーが調べている間と、AI 秘書が移し替えを進めている間は、数秒ごとに進み具合を読み直す（画面を閉じても、サーバーでは続く）
+  const anyScanning = !!state?.mailboxes.some((m) => m.scanning) || !!state?.move;
   useEffect(() => {
     if (!anyScanning) return;
     const timer = setInterval(() => void reload(), 3000);
@@ -201,7 +201,7 @@ export function MigrateApp() {
                 )}
               </div>
               <p className="mt-1 text-xs text-neutral-500">
-                読むだけの許可でつなぎます。読むのは差出人・件名・日付などのヘッダだけで、本文は読みません。認証コードやログイン通知のメールは、件名を保存しません。それ以外の件名も、番号や URL は伏せてから記録します。
+                読むだけの許可でつなぎます。読むのは差出人・件名・日付などのヘッダだけで、本文は読みません（例外は 1 つだけ：「AI 秘書と移す」を始めたあいだ、アドレス変更の確認メールから、コードやリンクを読み取ります）。認証コードやログイン通知のメールは、件名を保存しません。それ以外の件名も、番号や URL は伏せてから記録します。
               </p>
               {ready && state.setup.tokenKey && (
                 <ImapConnect
@@ -280,6 +280,7 @@ export function MigrateApp() {
 
             {state.services.length > 0 && (
               <TodoPanel
+                state={state}
                 services={state.services}
                 reload={reload}
                 setError={setError}
@@ -422,7 +423,7 @@ function ServiceCard({ s, email, onStatus, onEditUrl }: { s: Service; email?: st
  * 「やること」。サービスを先に 4 つに仕分けておき、利用者は大きなボタンを 1 つずつ押すだけで進められるようにする。
  * 細かく見たい人だけ、「中身を見る」や、下の「1 件ずつ見る」を使う
  */
-function TodoPanel({ services, reload, setError, setNotice, onShowMove }: { services: Service[]; reload: () => Promise<void>; setError: (m: string) => void; setNotice: (m: string) => void; onShowMove: () => void }) {
+function TodoPanel({ state, services, reload, setError, setNotice, onShowMove }: { state: AppState; services: Service[]; reload: () => Promise<void>; setError: (m: string) => void; setNotice: (m: string) => void; onShowMove: () => void }) {
   const [busy, setBusy] = useState("");
   const [except, setExcept] = useState<Set<string>>(new Set());
   const live = services.filter((s) => s.count > 0);
@@ -476,7 +477,7 @@ function TodoPanel({ services, reload, setError, setNotice, onShowMove }: { serv
     </ul>
   );
 
-  if (!ads.length && !manual.length && !unused.length && !move.length && !stopped) return null;
+  if (!ads.length && !manual.length && !unused.length && !move.length && !stopped && !state.move) return null;
   return (
     <section className="space-y-3">
       <h2 className="text-base font-black">やること</h2>
@@ -530,18 +531,129 @@ function TodoPanel({ services, reload, setError, setNotice, onShowMove }: { serv
         </div>
       )}
 
-      {move.length > 0 && (
-        <div className={card}>
-          <p className="text-sm font-black">③ 新しいアドレスに移す（{move.length} 件）</p>
-          <p className="mt-1 text-xs text-neutral-500">今も使っていて、このアドレスに頼っているサービスです。1 件ずつ、登録のメールアドレスを新しいものに変えていきます。</p>
-          <button type="button" className={`${primary} mt-3`} onClick={onShowMove}>
-            1 件ずつ進める
-          </button>
-        </div>
+      {state.move ? (
+        <MoveProgress move={state.move} reload={reload} setError={setError} />
+      ) : (
+        move.length > 0 && <MoveStart state={state} count={move.length} reload={reload} setError={setError} onShowMove={onShowMove} />
       )}
 
       {stopped > 0 && <p className="text-xs text-neutral-500">これまでに {stopped} 件の配信を止めました。</p>}
     </section>
+  );
+}
+
+/** 「③ 新しいアドレスに移す」：AI 秘書と進めるか、自分で 1 件ずつ進めるか */
+function MoveStart({ state, count, reload, setError, onShowMove }: { state: AppState; count: number; reload: () => Promise<void>; setError: (m: string) => void; onShowMove: () => void }) {
+  // 移し先にできるのは、Gmail でつないだ、やめる予定のないアドレス
+  const targets = state.mailboxes.filter((m) => m.provider === "gmail" && !m.retiring);
+  const [target, setTarget] = useState("");
+  const [busy, setBusy] = useState(false);
+  const chosen = targets.find((m) => m.id === target) ?? (targets.length === 1 ? targets[0] : undefined);
+  const connected = state.grants.length > 0;
+  // 確認メールを受け取れるのは、ここで選んだ AI 秘書だけ
+  const [assistant, setAssistant] = useState("");
+  const helper = state.grants.find((g) => g.id === assistant) ?? (state.grants.length === 1 ? state.grants[0] : undefined);
+
+  const start = async () => {
+    if (!chosen || !helper) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("moveStart", { mailboxId: chosen.id, grantId: helper.id });
+    } catch (e) {
+      setError(message(e));
+    }
+    setBusy(false);
+    await reload();
+  };
+
+  return (
+    <div className={card}>
+      <p className="text-sm font-black">③ 新しいアドレスに移す（{count} 件）</p>
+      <p className="mt-1 text-xs text-neutral-500">今も使っていて、古いアドレスに頼っているサービスです。登録のメールアドレスを、新しいものに変えていきます。</p>
+      {targets.length > 1 && (
+        <label className="mt-3 block text-xs font-semibold">
+          移し先のアドレス
+          <select className={`${input} mt-1`} value={chosen?.id ?? ""} onChange={(e) => setTarget(e.target.value)}>
+            <option value="">選んでください</option>
+            {targets.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.email}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {state.grants.length > 1 && (
+        <label className="mt-3 block text-xs font-semibold">
+          いっしょに進める AI 秘書
+          <select className={`${input} mt-1`} value={helper?.id ?? ""} onChange={(e) => setAssistant(e.target.value)}>
+            <option value="">選んでください</option>
+            {state.grants.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+                {g.kind === "oauth" && g.verifiedHost ? `（${g.verifiedHost}）` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <button type="button" className={`${primary} mt-3`} disabled={busy || !chosen || !helper} onClick={() => void start()}>
+        {busy ? "始めています…" : "AI 秘書と移す（大事な順に 10 件まで）"}
+      </button>
+      {!connected && <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">先に、下の「AI 秘書とつなぐ」で、AI 秘書をつないでください。</p>}
+      {connected && targets.length === 0 && <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">移し先にする Gmail を、上の「＋ Gmail をつなぐ」からつないでください（やめたい印の付いたアドレスは、移し先にできません）。</p>}
+      <p className="mt-2 text-xs text-neutral-500">
+        AI 秘書が各サービスの設定ページを開いて、アドレスを書き換えます。ログインや本人確認は、あなたが行います。60 分で自動的に終わります。そのあいだだけ、そのサービスから届いた確認メールのコードやリンクを、選んだ AI
+        秘書に渡します（銀行・カード・Google などは渡さず、届いたことだけ知らせます。パスワードの再設定のメールは、どのサービスでも渡しません）。
+      </p>
+      <button type="button" className="mt-2 text-xs font-semibold underline" onClick={onShowMove}>
+        自分で 1 件ずつ進める
+      </button>
+    </div>
+  );
+}
+
+const TASK_LABEL: Record<string, string> = { todo: "これから", started: "進めています…", changed: "変えました", needs_user: "あなたの手が必要です", failed: "できませんでした" };
+
+/** AI 秘書と進めている最中の、進み具合 */
+function MoveProgress({ move, reload, setError }: { move: NonNullable<AppState["move"]>; reload: () => Promise<void>; setError: (m: string) => void }) {
+  const done = move.tasks.filter((t) => t.state === "changed").length;
+  const stop = async () => {
+    try {
+      await api("moveStop", {});
+    } catch (e) {
+      setError(message(e));
+    }
+    await reload();
+  };
+  return (
+    <div className={`${card} border-emerald-400 dark:border-emerald-600`}>
+      <p className="text-sm font-black">③ AI 秘書と移しています（{done} / {move.tasks.length} 件）</p>
+      <p className="mt-1 text-xs text-neutral-500">「{move.assistant}」と進めています ／ 移し先：<b className="break-all">{move.newAccount}</b> ／ あと {move.minutesLeft} 分で自動的に終わります</p>
+      <div className="mt-3 rounded-xl bg-emerald-50 p-3 text-xs dark:bg-emerald-950/40">
+        <p className="font-black">AI 秘書に、こう話しかけてください</p>
+        <code className="mt-1 block rounded bg-white/70 p-2 text-sm dark:bg-black/30">アカウント引っ越しを進めて</code>
+      </div>
+      <ul className="mt-3 space-y-1 text-xs">
+        {move.tasks.map((t) => (
+          <li key={t.id} className="rounded-lg bg-neutral-100 p-2 dark:bg-neutral-800/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <b className="break-all">{t.domain}</b>
+              <span className={t.state === "changed" ? "font-bold text-emerald-700 dark:text-emerald-300" : t.state === "needs_user" || t.state === "failed" ? "font-bold text-amber-700 dark:text-amber-300" : "text-neutral-500"}>
+                {TASK_LABEL[t.state] ?? t.state}
+              </span>
+            </div>
+            {t.note && <p className="mt-1 break-all text-neutral-600 dark:text-neutral-300">AI 秘書より：{t.note}</p>}
+            {t.state === "changed" && t.arrived && <p className="mt-1 text-emerald-700 dark:text-emerald-300">新しいアドレスに、メールが届き始めました。</p>}
+            {t.restricted && t.state !== "changed" && <p className="mt-1 text-neutral-500">確認メールは、ご自身で開いてください（大事なサービスなので、AI 秘書には渡しません）。</p>}
+          </li>
+        ))}
+      </ul>
+      <button type="button" className={`${ghost} mt-3`} onClick={() => void stop()}>
+        止める
+      </button>
+    </div>
   );
 }
 

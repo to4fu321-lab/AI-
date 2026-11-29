@@ -2,6 +2,7 @@
 import type { Kind } from "./classify";
 import type { Graduation } from "./graduate";
 import type { Lane } from "./lane";
+import type { MoveState } from "./move";
 import type { Grant } from "./grants";
 import type { Judgment } from "./judge";
 
@@ -67,6 +68,8 @@ export interface AppState {
   services: Service[];
   /** AI 秘書（MCP）とつなぐ鍵（鍵そのものは入らない） */
   grants: Grant[];
+  /** AI 秘書と進めている、登録アドレスの移し替え（進めていなければ null） */
+  move: MoveState | null;
   /** AI 秘書に教える MCP サーバーの URL（決まった住所。分からなければ null） */
   mcpUrl: string | null;
 }

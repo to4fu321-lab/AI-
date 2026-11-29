@@ -1,7 +1,9 @@
 import "server-only";
 import { db, toService, UserError, uuid, type MailboxRow, type ServiceRow } from "./db";
 import { accessToken } from "./gmail";
+import { senderVerified } from "./mailauth";
 import { isPublicHostname, postPublicForm } from "./netguard";
+import { parseFrom } from "./parse";
 import { messageHeaders } from "./sources/gmailApi";
 
 /**
@@ -43,15 +45,14 @@ export function unsubscribeUrls(values: string[]): string[] {
 async function stopOne(token: string, messageIds: string[]): Promise<Outcome> {
   let manual = "";
   for (const id of messageIds) {
-    const h = await messageHeaders(token, id, ["List-Unsubscribe", "List-Unsubscribe-Post", "Authentication-Results"]).catch(() => null);
+    const h = await messageHeaders(token, id, ["From", "List-Unsubscribe", "List-Unsubscribe-Post", "Authentication-Results"]).catch(() => null);
     if (!h) continue;
     const urls = unsubscribeUrls(h["list-unsubscribe"] ?? []);
     if (!urls.length) continue;
     manual ||= urls[0];
     const oneClick = (h["list-unsubscribe-post"] ?? []).some((v) => v.trim().toLowerCase() === "list-unsubscribe=one-click");
-    // Gmail が受け取ったときに書いた確かめの結果（いちばん上の 1 行）だけを信じる。差出人が自分で書いた行は見ない
-    const verdict = (h["authentication-results"] ?? [])[0] ?? "";
-    const signed = /^mx\.google\.com;/i.test(verdict.trim()) && /\bdkim=pass\b/i.test(verdict);
+    // Gmail が確かめた結果で、差出人のドメインから来たと分かるメールだけ（mailauth.ts）
+    const signed = senderVerified(h["authentication-results"], parseFrom(h.from?.[0] ?? "")?.address ?? "");
     if (!oneClick || !signed) continue;
     // 送るのは 1 回だけ。断られたら、ほかのメールの URL でやり直さない（同じ相手に、何度も送らない）
     if (await postPublicForm(urls[0], "List-Unsubscribe=One-Click")) return { state: "done", url: "" };
