@@ -156,6 +156,8 @@ export interface QueueItem {
   retry?: number;
   /** このページからは Gofile のリンクだけを拾う（ほかの動画・画像は出さない） */
   gofileOnly?: boolean;
+  /** X の投稿の検索の何ページ目か（0 が 1 ページ目。次のページを読む数の上限に使う） */
+  xPage?: number;
   /** 入力したページ（とそこからの自動転送先）。ここを基準に「同じサイト・同じ階層」を決める */
   root?: boolean;
 }

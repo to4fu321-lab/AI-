@@ -78,7 +78,10 @@ const X_GOFILE_SEARCHES =
   // （試験のときだけ、手元のページに差し替える）
   process.env.THUMBS_TEST_X_SEARCH && process.env.THUMBS_ALLOW_PRIVATE === "1"
     ? [process.env.THUMBS_TEST_X_SEARCH]
-    : ["https://search.yahoo.co.jp/realtime/search?p=" + encodeURIComponent("gofile.io/d")];
+    : // 言い方を変えた検索を 3 つ（それぞれ別の投稿が出る。1 つの検索で見られるのは新しい 20 件ほどのため）
+      ["gofile.io/d", "gofile.io", "gofile"].map((q) => "https://search.yahoo.co.jp/realtime/search?p=" + encodeURIComponent(q));
+/** X の投稿の検索で、次のページを何ページ先まで読むか */
+const X_SEARCH_MORE_PAGES = 2;
 
 /** 同じページを別 URL で二重に読まないための正規化 */
 function normalizePageUrl(url: string): string {
@@ -445,7 +448,7 @@ export async function* crawl(
   if (!resume && options.alsoX !== false && /^https?:\/\/(?:www\.)?gofile-douga\.com\/new\/?(?:[?#]|$)/.test(startUrl)) {
     for (const x of X_GOFILE_SEARCHES) {
       seenPages.add(normalizePageUrl(x));
-      queue.push({ url: x, depth: Math.max(options.depth, 1), rank: 1, prio: 3, zone: 0, gofileOnly: true });
+      queue.push({ url: x, depth: Math.max(options.depth, 1), rank: 1, prio: 3, zone: 0, gofileOnly: true, xPage: 0 });
     }
   }
   /** 範囲や階層の外だったので後回しにしたリンク */
@@ -1656,6 +1659,23 @@ export async function* crawl(
       // Gofile だけを拾うページ（gofile-douga と一緒に読む X の投稿の検索など）からは、ふつうのリンクは辿らない。
       // 取っておく（範囲を広げるときに使う）こともしない。Gofile のリンクは上で読む列に入れてある
       if (onlyGofile) {
+        // X の投稿の検索の「次のページ」だけは、決めたページ数まで読む（同じ検索の続き。ここからも Gofile のリンクだけを拾う）
+        if (item.xPage !== undefined && item.xPage < X_SEARCH_MORE_PAGES) {
+          const here = new URL(finalUrl);
+          const next = [...pagination].find((p) => {
+            try {
+              const u = new URL(p);
+              return u.origin === here.origin && u.pathname === here.pathname && !seenPages.has(normalizePageUrl(p));
+            } catch {
+              return false;
+            }
+          });
+          if (next) {
+            seenPages.add(normalizePageUrl(next));
+            queue.push({ url: next, depth: item.depth, rank: rank + 1, prio: 3, zone: 0, gofileOnly: true, xPage: item.xPage + 1 });
+            thumbsLog(`X の検索の次のページ（${item.xPage + 2} ページ目）: ${next.slice(0, 120)}`);
+          } else thumbsLog(`X の検索の次のページは見つかりませんでした（${item.xPage + 1} ページ目まで）: ${url.slice(0, 80)}`);
+        }
         links.length = 0;
         pagination.clear();
         extracted.redirect = undefined;
