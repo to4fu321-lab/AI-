@@ -7,10 +7,12 @@ import { disconnect, googleConfigured, tokenKeyConfigured } from "@/lib/migrate/
 import { createGrant, listGrants, revokeGrant } from "@/lib/migrate/grants";
 import { connectImapAccount } from "@/lib/migrate/imapAccount";
 import { loadLedger, setRetiring, updateService } from "@/lib/migrate/ledger";
-import { loadMove, startMove, stopMove } from "@/lib/migrate/move";
+import { listActivity, logActivity } from "@/lib/migrate/activity";
+import { decideMoveRequest, loadMove, moveRequestInfo, stopMove } from "@/lib/migrate/move";
+import { getSettings, setClassifyBy } from "@/lib/migrate/settings";
 import { authorizationInfo, decideAuthorization, resourceUrl } from "@/lib/migrate/oauth";
 import { hasLlm } from "@/lib/migrate/llm";
-import { kick, requestScan, resetScan, runScan, selfOrigin, stopScan } from "@/lib/migrate/scan";
+import { kick, requestScan, resetScan, runScan, selfOrigin, startFirstScan, stopScan } from "@/lib/migrate/scan";
 import type { AppState } from "@/lib/migrate/types";
 import { skipUnused, stopAds } from "@/lib/migrate/unsubscribe";
 import { listWishes, removeWish } from "@/lib/migrate/wishes";
@@ -60,8 +62,14 @@ const ACTIONS: Record<string, (user: User, b: Body, request: Request) => Promise
   },
 
   /** Gmail 以外のメール（Yahoo!メール・OCN など）を、アドレスとパスワードでつなぐ */
-  async imapConnect(user, b) {
-    return connectImapAccount(user.id, { email: b.email, password: b.password, host: b.host, login: b.login });
+  async imapConnect(user, b, request) {
+    const r = await connectImapAccount(user.id, { email: b.email, password: b.password, host: b.host, login: b.login });
+    // つないだら、すぐに調べ始める
+    await startFirstScan(user.id, r.email);
+    await logActivity(user.id, null, `${r.email} をつなぎました（調べ始めます）`);
+    const origin = selfOrigin(request);
+    after(() => kick(origin).catch(() => {}));
+    return r;
   },
 
   /** 「このアドレスをやめたい」の印を付ける・外す */
@@ -78,6 +86,7 @@ const ACTIONS: Record<string, (user: User, b: Body, request: Request) => Promise
   /** AI 秘書とつなぐ鍵を取り消す */
   async grantRevoke(user, b) {
     await revokeGrant(user.id, b.id);
+    await logActivity(user.id, null, "AI 秘書とのつながりを 1 つ切りました");
     return { ok: true };
   },
 
@@ -93,9 +102,31 @@ const ACTIONS: Record<string, (user: User, b: Body, request: Request) => Promise
     return { redirect: await decideAuthorization(user.id, b.req, b.approve, b.mailboxIds, origin) };
   },
 
-  /** AI 秘書と進める、登録アドレスの移し替えを始める（始められるのは、画面からだけ） */
-  async moveStart(user, b) {
-    return startMove(user.id, b.mailboxId, b.grantId);
+  /** 移し替えの承認の画面に出す、申し込みの中身 */
+  async moveRequestInfo(user, b) {
+    return moveRequestInfo(user.id, b.req);
+  },
+
+  /** 移し替えの申し込みへの答え（承認する・しない）。始められるのは、ここからだけ */
+  async moveDecide(user, b) {
+    return { move: await decideMoveRequest(user.id, b.req, b.approve) };
+  },
+
+  /** 分類の場所の切り替え（このサービス／AI 秘書） */
+  async settings(user, b) {
+    if (b.classifyBy === undefined) return getSettings(user.id);
+    const r = await setClassifyBy(user.id, b.classifyBy);
+    await logActivity(user.id, null, `分類の場所を「${r.classifyBy === "server" ? "このサービス" : "AI 秘書"}」にしました`);
+    return r;
+  },
+
+  /** AI 秘書とのつながりを、全部切る（困ったときの止め方。進めている移し替えも止める） */
+  async disconnectAll(user) {
+    const grants = await listGrants(user.id);
+    for (const g of grants) await revokeGrant(user.id, g.id).catch(() => {});
+    await stopMove(user.id);
+    await logActivity(user.id, null, `AI 秘書とのつながりを、全部切りました（${grants.length} 件）`);
+    return { revoked: grants.length };
   },
 
   /** 移し替えを止める */
@@ -165,14 +196,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
       user = await currentUser(request);
     } catch (e) {
       // データベースの設定がまだのときも画面は開けるようにして、何が足りないかを見せる
-      if (action === "state" && e instanceof UserError) return json({ setup: { ...setup, db: false }, user: null, mailboxes: [], services: [], grants: [], move: null, wishes: [], mcpUrl: null } satisfies AppState);
+      if (action === "state" && e instanceof UserError) return json({ setup: { ...setup, db: false }, user: null, mailboxes: [], services: [], grants: [], move: null, wishes: [], activity: [], settings: { classifyBy: "assistant" }, mcpUrl: null } satisfies AppState);
       throw e;
     }
 
     /** 画面に出すもの一式（ログインしていなければ、空で返す） */
     if (action === "state") {
-      if (!user) return json({ setup, user: null, mailboxes: [], services: [], grants: [], move: null, wishes: [], mcpUrl: null } satisfies AppState);
-      return json({ setup: { ...setup, tokenKey: tokenKeyConfigured(), llm: hasLlm() }, user: { email: user.email, name: user.name }, ...(await loadLedger(user.id)), grants: await listGrants(user.id), move: await loadMove(user.id), wishes: await listWishes(user.id), mcpUrl: ((o) => (o ? resourceUrl(o) : null))(selfOrigin(request)) } satisfies AppState);
+      if (!user) return json({ setup, user: null, mailboxes: [], services: [], grants: [], move: null, wishes: [], activity: [], settings: { classifyBy: "assistant" }, mcpUrl: null } satisfies AppState);
+      return json({ setup: { ...setup, tokenKey: tokenKeyConfigured(), llm: hasLlm() }, user: { email: user.email, name: user.name }, ...(await loadLedger(user.id)), grants: await listGrants(user.id), move: await loadMove(user.id), wishes: await listWishes(user.id), activity: await listActivity(user.id), settings: await getSettings(user.id), mcpUrl: ((o) => (o ? resourceUrl(o) : null))(selfOrigin(request)) } satisfies AppState);
     }
 
     if (action === "logout") {

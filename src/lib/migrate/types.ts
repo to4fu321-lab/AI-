@@ -4,6 +4,8 @@ import type { Graduation } from "./graduate";
 import type { Lane } from "./lane";
 import type { MoveState } from "./move";
 import type { Wish } from "./wishes";
+import type { Activity } from "./activity";
+import type { Settings } from "./settings";
 import type { Grant } from "./grants";
 import type { Judgment } from "./judge";
 
@@ -73,6 +75,9 @@ export interface AppState {
   move: MoveState | null;
   /** AI 秘書が覚えた、利用者の要望 */
   wishes: Wish[];
+  /** 最近の操作の記録（AI 秘書がしたことを含む） */
+  activity: Activity[];
+  settings: Settings;
   /** AI 秘書に教える MCP サーバーの URL（決まった住所。分からなければ null） */
   mcpUrl: string | null;
 }

@@ -49,7 +49,7 @@ export async function snoozedKeys(userId: string): Promise<Set<string>> {
 
 /** 提案への答えごとの、次に出すまでの日数 */
 const SNOOZE_DAYS = { declined: 30, later: 3, done: 1 } as const;
-const KEY = /^(?:leak|stalled|move|ads|ads_manual|unused|graduation|new_services|q:use):[0-9a-f-]{36}$|^q:(?:retire|goal)$/;
+const KEY = /^(?:leak|stalled|move|ads|ads_manual|unused|graduation|new_services|q:use):[0-9a-f-]{36}$|^q:(?:retire|goal|add)$|^classify$/;
 
 export async function snooze(userId: string, keyInput: unknown, responseInput: unknown): Promise<{ key: string; hidden_days: number }> {
   if (typeof keyInput !== "string" || !KEY.test(keyInput)) throw new UserError("提案の見分け（key）の形が違います。briefing が返した key を、そのまま渡してください");

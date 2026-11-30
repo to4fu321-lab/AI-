@@ -30,7 +30,7 @@ export async function connectImapAccount(userId: string, input: { email?: unknow
   // パスワードは、打ちまちがいの空白を勝手に削らない（空白を含むパスワードもある）。長さだけ確かめる
   if (!password || password.length > 256 || /[\r\n\0]/.test(password)) throw new UserError("パスワードを入れてください");
 
-  if (/^(?:gmail|googlemail)\.com$/.test(domain)) throw new UserError("Gmail は、「＋ Gmail をつなぐ」からつないでください（パスワードを預からずに済みます）");
+  if (/^(?:gmail|googlemail)\.com$/.test(domain)) throw new UserError("Gmail は、「Gmail をつなぐ」からつないでください（パスワードを預からずに済みます）");
   const provider = providerFor(email);
   if (provider?.blocked) throw new UserError(provider.blocked);
   const customHost = (typeof input.host === "string" ? input.host : "").trim().toLowerCase();
