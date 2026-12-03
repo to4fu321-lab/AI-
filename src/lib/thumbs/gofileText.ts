@@ -45,7 +45,7 @@ export function findGofileIds(text: string, limit = 300): string[] {
       // Yahoo! リアルタイム検索の強調の印
       .replace(/(?:\\t|\t)(?:START|END)(?:\\t|\t)/g, "")
       // ゼロ幅の文字・やわらかいハイフン
-      .replace(/[​-‍⁠﻿­]|&#(?:8203|x200b|173|xad);|&shy;|&zwj;|&zwnj;/gi, "")
+      .replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]|&#(?:8203|x200b|173|xad);|&shy;|&zwj;|&zwnj;/gi, "")
       .replace(/&(?:rsaquo|#8250|#x203a);/gi, "›")
       .replace(/&(?:gt|#62|#x3e);/gi, ">")
       .replace(/&(?:nbsp|#160|#xa0);/gi, " ")
