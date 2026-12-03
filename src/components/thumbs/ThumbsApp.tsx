@@ -790,22 +790,28 @@ export function ThumbsApp() {
     // 「＋ トークンを足す」の欄に入れて見せる（メニューを開く）
     setMenuOpen(true);
   }, []);
-  // --- X の検索結果から集めた Gofile のフォルダを受け取る（#gofile-ids=番号,番号&from=…）。そのフォルダを読む ---
+  // --- X の検索結果から集めた Gofile のフォルダを受け取る（#gofile-ids=番号,番号&tco=短縮リンク,…&from=…）。そのフォルダを読む ---
   useEffect(() => {
-    const m = /^#gofile-ids=([\w,-]{4,9000})(?:&from=([^&]*))?$/.exec(location.hash);
-    if (!m) return;
+    if (!location.hash.startsWith("#gofile-ids=")) return;
+    const params = new URLSearchParams(location.hash.slice(1).slice(0, 12000));
     window.history.replaceState(null, "", location.pathname + location.search);
-    const ids = m[1].split(",").filter((x) => /^[\w-]{4,40}$/.test(x)).slice(0, 200);
+    const ids = (params.get("gofile-ids") ?? "").split(",").filter((x) => /^[\w-]{4,40}$/.test(x)).slice(0, 300);
+    // 番号が画面に出ていなかった投稿の短縮リンク（t.co）。サーバーが行き先を調べて、Gofile の番号を拾う
+    const tco = (params.get("tco") ?? "").split(",").filter((x) => /^[A-Za-z0-9]{6,15}$/.test(x)).slice(0, 300);
     let from = "https://x.com/search";
-    try {
-      const f = decodeURIComponent(m[2] ?? "");
-      if (/^https:\/\/(?:x|twitter)\.com\//.test(f)) from = f;
-    } catch {
-      /* そのまま */
-    }
-    if (!ids.length) return;
+    const f = params.get("from") ?? "";
+    if (/^https:\/\/(?:x|twitter)\.com\//.test(f)) from = f;
+    // 古いブックマークレット（v のないもの）は、カードになった投稿のリンクを拾えない。作り直しを勧める
+    if (!params.get("v"))
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- アドレスの「#」で受け取ったものを、開いたときに 1 回だけ知らせる
+      setFormError(
+        "古い「X から Gofile を集める」ブックマークを使っています。拾えないリンクが多いので、「𝕏 で最新の Gofile を探す」の使い方からコードをコピーし直して、ブックマークの URL を入れ替えてください",
+      );
+    if (!ids.length && !tco.length) return;
     // 集めたリンクを並べたページとして渡す（サーバーは X を読みに行かず、このページから Gofile のフォルダだけを読む）
-    const html = `<html><body>${ids.map((id) => `<a href="https://gofile.io/d/${id}">https://gofile.io/d/${id}</a>`).join("\n")}</body></html>`;
+    const html = `<html><body>${ids.map((id) => `<a href="https://gofile.io/d/${id}">https://gofile.io/d/${id}</a>`).join("\n")}\n${tco
+      .map((c) => `<a href="https://t.co/${c}">https://t.co/${c}</a>`)
+      .join("\n")}</body></html>`;
     // 保存してあった一覧・設定を読み終えてから始める
     const t = setTimeout(() => {
       void startJobRef.current(
@@ -2579,6 +2585,7 @@ function XHunt({ appOrigin }: { appOrigin: string }) {
         <summary className="cursor-pointer text-[11px] text-neutral-500">使い方（X は、あなたのブラウザでログインして検索します）</summary>
         <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-[11px] leading-relaxed text-neutral-400">
           <li>最初の 1 回だけ：下の「コードをコピー」→ ブックマークを作り、名前を「X から Gofile を集める」、URL をコピーしたコードにする</li>
+          <li>2026 年 12 月の更新で、カード表示の投稿・全角や崩して書いたリンクも拾えるようになりました。前に作ったブックマークは、URL をコピーし直したコードに入れ替えてください</li>
           <li>「𝕏 で最新の Gofile を探す」を押す → X の検索結果が開く（X にログインしておく）</li>
           <li>結果が出たら、ブックマーク「X から Gofile を集める」を押す → 画面が自動で下へ動いて、Gofile のリンクを集める（1〜2 分ほど）</li>
           <li>このアプリが開いて、集めたフォルダを読みます（前に読んだフォルダは読みません）</li>

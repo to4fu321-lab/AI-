@@ -235,3 +235,48 @@ export function tweetVideos(id: string, signal: AbortSignal, getJson: Fetcher): 
   }
   return job;
 }
+
+/** 文章の中の X の短縮リンク（t.co/記号）の記号 */
+export function findTcoCodes(text: string, limit = 150): string[] {
+  const out = new Set<string>();
+  for (const m of text.replace(/\\\//g, "/").matchAll(/(?:https?:)?\/\/t\.co\/([A-Za-z0-9]{6,15})(?![A-Za-z0-9])/g)) {
+    out.add(m[1]);
+    if (out.size >= limit) break;
+  }
+  return [...out];
+}
+
+/** 短縮リンクの本当の行き先（同じサーバーが動いている間は覚えておく。わからなければ null） */
+const tcoCache = new Map<string, Promise<string | null>>();
+
+/**
+ * X の短縮リンク（https://t.co/記号）の行き先を調べる。
+ * X の画面では、投稿の最後の URL はカード（リンク先の題名と画像）になって文から消え、カードのリンクも t.co になるため、
+ * Gofile の番号が画面のどこにも出ない。そのときは短縮リンクの行き先を聞けば番号がわかる。
+ * 行き先は t.co の返事の「転送先」（Location）に書いてある。ブラウザ向けの返事（転送のページ）なら、ページの中から探す
+ */
+export function resolveTco(code: string, signal: AbortSignal): Promise<string | null> {
+  if (!/^[A-Za-z0-9]{6,15}$/.test(code)) return Promise.resolve(null);
+  let job = tcoCache.get(code);
+  if (!job) {
+    job = (async () => {
+      const res = await fetch(`https://t.co/${code}`, {
+        redirect: "manual",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+        headers: { "user-agent": "curl/8.5.0", accept: "*/*" },
+      });
+      const location = res.headers.get("location");
+      if (location) {
+        await res.body?.cancel().catch(() => {});
+        return location;
+      }
+      const text = res.ok ? (await res.text()).slice(0, 20000) : "";
+      return /URL=([^"'>\s]+)/i.exec(text)?.[1] ?? /<title>(https?:\/\/[^<]+)<\/title>/i.exec(text)?.[1] ?? null;
+    })().catch(() => null);
+    tcoCache.set(code, job);
+    // 通信の失敗は覚えない（次にもう一度聞けるように）
+    void job.then((v) => v === null && tcoCache.delete(code));
+    if (tcoCache.size > 20000) tcoCache.delete(tcoCache.keys().next().value!);
+  }
+  return job;
+}

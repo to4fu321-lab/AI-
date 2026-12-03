@@ -42,30 +42,74 @@ export function gofileTokenBookmarklet(appOrigin: string): string {
 /**
  * X の検索結果（ログインしている本人のブラウザ）で押すと、画面を少しずつ下へ動かしながら Gofile のリンクを集め、
  * このアプリへ渡すブックマークレット。X は画面に見えている投稿しかページに残さないので、動かしながら集める。
- * 集めたフォルダの番号はアドレスの「#」より後ろで渡す（サーバーには送られない）
+ *
+ * X の画面で Gofile の番号が見えないことが多いので、3 つの方法で集める：
+ *   1. 画面の文字。全角・「gofile . io」のような崩した書き方・見えない文字も直してから探す
+ *   2. X の画面の部品が持っている投稿のデータ（React の中身）。リンクの本当の行き先（expanded_url）が入っている。
+ *      投稿の最後の URL はカード（題名と画像）になって文から消え、カードのリンクも短縮リンク（t.co）になるため、画面の文字には出ない
+ *   3. それでも番号がわからない投稿の短縮リンク（t.co/記号）。アプリのサーバーが行き先を調べる
+ * 投稿が増えなくなったら（いちばん下まで来たら）止める。番号はアドレスの「#」より後ろで渡す（サーバーには送られない）
  */
 const X_BODY = String.raw`(function(o){
 if(!/(^|\.)(x|twitter)\.com$/.test(location.hostname)){alert('X（x.com）の検索結果を開いてから押してください');return;}
-var ids={},n=0,still=0,round=0;
+var ids={},n=0,tco={},nt=0,posts={},np=0,done={},still=0,round=0,lastY=-1,stuck=0;
 var box=document.createElement('div');
 box.style.cssText='position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:2147483647;background:#0ea5e9;color:#fff;font:bold 14px sans-serif;padding:10px 16px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,.3)';
 document.body.appendChild(box);
+var strict=/gofile\.io\/d\/([A-Za-z0-9_-]{4,40})(?![A-Za-z0-9_-]|…|\.\.\.)/gi;
+var loose=/gofile\s*(?:[.。・]|\[\s*\.\s*\]|\(\s*\.\s*\)|\s+dot\s+)?\s*io\s*(?:\/|›)\s*d\s*(?:\/|›)\s*([A-Za-z0-9_-]{4,40})(?![A-Za-z0-9_-]|\.\.\.)/gi;
+function add(id){if(/^x+$/i.test(id)||/^(here|link|example|code|id|url)$/i.test(id))return false;if(!ids[id]){ids[id]=1;n++;}return true;}
+function find(t){
+  var hit=false,m;t=String(t).replace(/\\\//g,'/');
+  strict.lastIndex=0;while((m=strict.exec(t)))hit=add(m[1])||hit;
+  if(/gofile|ｇｏｆｉｌｅ/i.test(t)){
+    var p=t.replace(/[​-‍⁠﻿­]/g,'');try{p=p.normalize('NFKC');}catch(e){}
+    loose.lastIndex=0;while((m=loose.exec(p)))hit=add(m[1])||hit;
+  }
+  return hit;
+}
+function fiberData(el){
+  var k=Object.keys(el).filter(function(x){return x.indexOf('__reactFiber$')===0||x.indexOf('__reactInternalInstance$')===0;})[0];
+  var f=k&&el[k],out='',seen=new Set(),budget=2500;
+  function walk(v,d){
+    if(budget--<=0||v==null||d>7)return;
+    if(typeof v==='string'){if(/gofile/i.test(v))out+=' '+v;return;}
+    if(typeof v!=='object'||v.nodeType||v.$$typeof)return;
+    if(seen.has(v))return;seen.add(v);
+    try{for(var x in v){if(x==='_owner'||x==='children'&&d>2)continue;walk(v[x],d+1);}}catch(e){}
+  }
+  for(var i=0;f&&i<25;i++,f=f.return){if(f.memoizedProps)walk(f.memoizedProps,0);}
+  return out;
+}
 function grab(){
-  var t=(document.body.innerText||'')+' ';
-  document.querySelectorAll('a[href],[title]').forEach(function(a){t+=' '+(a.getAttribute('title')||'')+' '+(a.textContent||'');});
-  var re=/gofile\.io\/d\/([A-Za-z0-9_-]{4,40})/g,m,before=n;
-  while((m=re.exec(t))){if(!ids[m[1]]){ids[m[1]]=1;n++;}}
-  return n>before;
+  var before=n,newPosts=0;
+  find((document.body.innerText||'')+' ');
+  document.querySelectorAll('article').forEach(function(a){
+    var link=a.querySelector('a[href*="/status/"] time');
+    var pid=(link&&link.parentNode&&link.parentNode.getAttribute('href'))||'';
+    if(pid&&!posts[pid]){posts[pid]=1;np++;newPosts++;}
+    if(pid&&(done[pid]||0)>=3)return;
+    done[pid]=(done[pid]||0)+1;
+    var text='';a.querySelectorAll('a[href],[title]').forEach(function(x){text+=' '+(x.getAttribute('title')||'')+' '+(x.getAttribute('href')||'')+' '+(x.textContent||'');});
+    var got=find(text+' '+(a.innerText||''));
+    if(!got){try{got=find(fiberData(a));}catch(e){}}
+    if(got&&pid)done[pid]=9;
+    if(!got){
+      a.querySelectorAll('a[href^="https://t.co/"]').forEach(function(x){var c=/t\.co\/([A-Za-z0-9]{6,15})/.exec(x.getAttribute('href'));if(c&&!tco[c[1]]&&nt<300){tco[c[1]]=1;nt++;}});
+    }
+  });
+  return newPosts>0||n>before;
 }
 function step(){
   round++;
   still=grab()?0:still+1;
-  box.textContent='🔎 Gofile のリンクを集めています… '+n+' 件（'+round+'/90）';
-  if(round<90&&still<8){window.scrollBy(0,Math.round(innerHeight*0.9));setTimeout(step,1300);return;}
+  box.textContent='🔎 Gofile のリンクを集めています… '+n+' 件'+(nt?'＋短縮リンク '+nt+' 件':'')+'（投稿 '+np+' 件・'+round+'/150）';
+  var y=window.scrollY;stuck=(y===lastY)?stuck+1:0;lastY=y;
+  if(round<150&&still<10&&stuck<6){window.scrollBy(0,Math.round(innerHeight*0.8));setTimeout(step,1300);return;}
   box.remove();
-  var list=Object.keys(ids);
-  if(!list.length){alert('Gofile のリンクが見つかりませんでした（検索結果が表示されてから、もう一度押してください）');return;}
-  location.href=o+'/thumbs#gofile-ids='+list.slice(0,200).join(',')+'&from='+encodeURIComponent(location.href.slice(0,500));
+  var list=Object.keys(ids),codes=Object.keys(tco);
+  if(!list.length&&!codes.length){alert('Gofile のリンクが見つかりませんでした（検索結果が表示されてから、もう一度押してください）');return;}
+  location.href=o+'/thumbs#gofile-ids='+list.slice(0,300).join(',')+'&tco='+codes.slice(0,300).join(',')+'&v=2&from='+encodeURIComponent(location.href.slice(0,500));
 }
 step();
 })`;
