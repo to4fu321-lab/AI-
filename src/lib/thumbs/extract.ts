@@ -2,6 +2,7 @@ import type { MediaItem } from "./types";
 import { parseClock, parseIsoDuration } from "./duration";
 import { hostedFile } from "./filehost";
 import { isAdUrl } from "./adblock";
+import { findGofileIds } from "./gofileText";
 import { findTweetIds, gifVideoFromThumb, isTwitterVideoThumb, tweetIdInUrl, tweetIdOf } from "./twitter";
 
 /** Gofile の共有フォルダの番号（gofile.io/d/番号。違えば null）。gofile.ts はサーバー専用なので、ここにも小さく持つ */
@@ -958,7 +959,8 @@ export function extractFromHtml(html: string, pageUrl: string): Extracted {
 
   // スクリプト・data 属性の中の投稿の番号（JavaScript で一覧を描くサイト・埋め込み投稿）
   for (const id of findTweetIds(html, 150)) addTweet(id);
-  for (const m of html.replace(/\\\//g, "/").matchAll(/gofile\.io(?:\/|%2F)d(?:\/|%2F)([\w-]{4,40})/gi)) if (gofile.size < 300) gofile.add(m[1]);
+  // 文中の Gofile のリンク（検索の結果の太字・全角・崩した書き方・Base64 で隠したものも）
+  for (const id of findGofileIds(html, 300)) if (gofile.size < 300) gofile.add(id);
   // 文中に書かれたファイル置き場の共有リンク（pixeldrain・Google ドライブ・Dropbox・catbox）。リンクになっていなくても拾う
   let shares = 0;
   for (const m of html.replace(/\\\//g, "/").matchAll(FILE_SHARE_RE)) {

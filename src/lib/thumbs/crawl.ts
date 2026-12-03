@@ -7,7 +7,7 @@ import { checkInBrowser, RenderDeferred, renderPage, type Rendered } from "./ren
 import { checkMedia } from "./probe";
 import { folderListPage, hostedFile } from "./filehost";
 import { isAdUrl } from "./adblock";
-import { gifVideoFromThumb, tweetGofileIds, tweetIdInUrl, tweetIdOf, tweetShareUrls, tweetVideos } from "./twitter";
+import { findTcoCodes, gifVideoFromThumb, resolveTco, tweetGofileIds, tweetIdInUrl, tweetIdOf, tweetShareUrls, tweetVideos } from "./twitter";
 import { pixeldrainList, pixeldrainListId } from "./pixeldrain";
 import { feedLinksInHtml, parseFeed } from "./feeds";
 import { isVideoApi, parseVideoApi } from "./videoApis";
@@ -15,6 +15,7 @@ import { isTwihubList, isTwihubListApi, twihubFromJson, twihubNextFromHtml } fro
 import { gofileDougaApi, gofileDougaList } from "./gofileDouga";
 import { linkexFiles, linkexList, linkexPlan } from "./linkex";
 import { gofileFiles, gofileId, type GofileResult } from "./gofile";
+import { findGofileIds } from "./gofileText";
 import type { TweetRef } from "./extract";
 import { CookieJar, FetchBlockedError, safeFetch, thumbsLog } from "./safeFetch";
 import { isVagueType, mediaMime, readHead } from "./sniff";
@@ -1659,6 +1660,27 @@ export async function* crawl(
       // Gofile だけを拾うページ（gofile-douga と一緒に読む X の投稿の検索など）からは、ふつうのリンクは辿らない。
       // 取っておく（範囲を広げるときに使う）こともしない。Gofile のリンクは上で読む列に入れてある
       if (onlyGofile) {
+        // X の短縮リンク（t.co）の行き先を調べて、Gofile の番号を拾う。
+        // X の画面では、投稿の最後の URL はカード（題名と画像だけ）になり、Gofile の番号が文から消えるため
+        // （ログインした X の検索からブックマークレットで送られてきたページ・Yahoo! リアルタイム検索の結果のページ）
+        const codes = findTcoCodes(html, 150);
+        if (codes.length) {
+          const ids = new Set<string>();
+          let next = 0;
+          let resolved = 0;
+          const worker = async () => {
+            while (next < codes.length && Date.now() < deadline - 5000 && !signal.aborted) {
+              const target = await resolveTco(codes[next++], signal);
+              if (!target) continue;
+              resolved++;
+              for (const id of findGofileIds(target, 5)) ids.add(id);
+            }
+          };
+          await Promise.all(Array.from({ length: Math.min(8, codes.length) }, worker));
+          const fresh = [...ids].filter((id) => !seenGofile.has(id));
+          thumbsLog(`t.co ${codes.length} 件のうち ${resolved} 件の行き先がわかり、Gofile ${ids.size} 件（新しく ${fresh.length} 件）`);
+          queueGofile(fresh, finalUrl);
+        }
         // X の投稿の検索の「次のページ」だけは、決めたページ数まで読む（同じ検索の続き。ここからも Gofile のリンクだけを拾う）
         if (item.xPage !== undefined && item.xPage < X_SEARCH_MORE_PAGES) {
           const here = new URL(finalUrl);

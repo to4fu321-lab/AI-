@@ -144,6 +144,8 @@ function knownOf(items: Item[]): { pages: string[]; tweets: string[] } {
 const STORAGE_KEY = "thumbs:v1";
 /** 履歴と登録サイトは「すべて消す」をしても残すので、別の場所に保存する */
 const LIBRARY_KEY = "thumbs:library:v1";
+/** サーバーの登録サイトに、取得の設定が残っていなかったときの設定 */
+const FALLBACK_SITE_SETTINGS: CrawlSettings = { depth: 1, maxPages: 60, maxPagination: 5, crossSite: false, render: "auto", kinds: "all", robots: true };
 const MAX_ITEMS = 5000;
 /** 「サイトで開く」に並べるページの数の上限（1 つの取得あたり） */
 const MAX_GATED = 2000;
@@ -445,6 +447,10 @@ export function ThumbsApp() {
   const [formError, setFormError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [sites, setSites] = useState<SavedSite[]>([]);
+  /**
+   * この画面で ☆ を付けた・外したが、まだサーバーに伝えていない（伝え終わるまでは、サーバーの一覧で上書きしない）
+   */
+  const sitesPending = useRef(false);
   const [excludes, setExcludes] = useState<string[]>([]);
   /** Gofile のアカウントトークン（この端末だけに保存。取得のときにサーバーへ送る） */
   const [gofileToken, setGofileToken] = useState("");
@@ -555,6 +561,24 @@ export function ThumbsApp() {
       /* ignore */
     }
   }, [history, sites, excludes, gofileToken]);
+  // 同じ端末の別のタブ（ホーム画面のアプリとブラウザなど）で登録サイト・履歴・除外リストを変えたら、こちらもそろえる。
+  // そろえないと、古い一覧を持ったままのタブが履歴を保存するときに、外した ☆ を書き戻して復活させてしまう
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== LIBRARY_KEY || !e.newValue) return;
+      try {
+        const library = JSON.parse(e.newValue);
+        if (Array.isArray(library?.history)) setHistory(library.history);
+        if (Array.isArray(library?.sites)) setSites(library.sites.slice(0, MAX_SITES));
+        if (Array.isArray(library?.excludes)) setExcludes(library.excludes.slice(0, MAX_EXCLUDES));
+        if (typeof library?.gofileToken === "string") setGofileToken(library.gofileToken);
+      } catch {
+        /* 壊れたデータは無視 */
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   useEffect(() => {
     if (!loaded.current) return;
     try {
@@ -766,22 +790,28 @@ export function ThumbsApp() {
     // 「＋ トークンを足す」の欄に入れて見せる（メニューを開く）
     setMenuOpen(true);
   }, []);
-  // --- X の検索結果から集めた Gofile のフォルダを受け取る（#gofile-ids=番号,番号&from=…）。そのフォルダを読む ---
+  // --- X の検索結果から集めた Gofile のフォルダを受け取る（#gofile-ids=番号,番号&tco=短縮リンク,…&from=…）。そのフォルダを読む ---
   useEffect(() => {
-    const m = /^#gofile-ids=([\w,-]{4,9000})(?:&from=([^&]*))?$/.exec(location.hash);
-    if (!m) return;
+    if (!location.hash.startsWith("#gofile-ids=")) return;
+    const params = new URLSearchParams(location.hash.slice(1).slice(0, 12000));
     window.history.replaceState(null, "", location.pathname + location.search);
-    const ids = m[1].split(",").filter((x) => /^[\w-]{4,40}$/.test(x)).slice(0, 200);
+    const ids = (params.get("gofile-ids") ?? "").split(",").filter((x) => /^[\w-]{4,40}$/.test(x)).slice(0, 300);
+    // 番号が画面に出ていなかった投稿の短縮リンク（t.co）。サーバーが行き先を調べて、Gofile の番号を拾う
+    const tco = (params.get("tco") ?? "").split(",").filter((x) => /^[A-Za-z0-9]{6,15}$/.test(x)).slice(0, 300);
     let from = "https://x.com/search";
-    try {
-      const f = decodeURIComponent(m[2] ?? "");
-      if (/^https:\/\/(?:x|twitter)\.com\//.test(f)) from = f;
-    } catch {
-      /* そのまま */
-    }
-    if (!ids.length) return;
+    const f = params.get("from") ?? "";
+    if (/^https:\/\/(?:x|twitter)\.com\//.test(f)) from = f;
+    // 古いブックマークレットは、カードになった投稿のリンクを拾えない（v なし）・画面を自動で動かして X に止められる（v=2）。作り直しを勧める
+    if (params.get("v") !== "3")
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- アドレスの「#」で受け取ったものを、開いたときに 1 回だけ知らせる
+      setFormError(
+        "古い「X から Gofile を集める」ブックマークを使っています。古いものは画面を自動で動かすため、X に「人間かどうかの確認」を出されやすくなります。「𝕏 で最新の Gofile を探す」の使い方からコードをコピーし直して、ブックマークの URL を入れ替えてください",
+      );
+    if (!ids.length && !tco.length) return;
     // 集めたリンクを並べたページとして渡す（サーバーは X を読みに行かず、このページから Gofile のフォルダだけを読む）
-    const html = `<html><body>${ids.map((id) => `<a href="https://gofile.io/d/${id}">https://gofile.io/d/${id}</a>`).join("\n")}</body></html>`;
+    const html = `<html><body>${ids.map((id) => `<a href="https://gofile.io/d/${id}">https://gofile.io/d/${id}</a>`).join("\n")}\n${tco
+      .map((c) => `<a href="https://t.co/${c}">https://t.co/${c}</a>`)
+      .join("\n")}</body></html>`;
     // 保存してあった一覧・設定を読み終えてから始める
     const t = setTimeout(() => {
       void startJobRef.current(
@@ -846,10 +876,27 @@ export function ThumbsApp() {
     const data = (await res.json().catch(() => null)) as {
       configured?: boolean;
       now?: number;
-      sites?: { url: string; lastRun: number | null; lastFound: number }[];
+      sitesSynced?: boolean;
+      sites?: { url: string; settings?: Partial<CrawlSettings>; lastRun: number | null; lastFound: number }[];
       items?: { id: string; siteUrl: string; kind: string; data: Record<string, unknown>; foundAt: number }[];
     } | null;
     if (!data?.configured) return;
+    // 登録サイト（☆）は、サーバーの一覧にそろえる。
+    // 端末・タブごとに別々の一覧を持っていると、古い一覧を持つ端末が開いたときに、外したサイトをサーバーに登録し直してしまい、
+    // そのサイトの巡回の結果が届いて、☆ を付けていないサイトが復活するため
+    if (data.sitesSynced && Array.isArray(data.sites) && !sitesPending.current) {
+      const server: SavedSite[] = data.sites.slice(0, MAX_SITES).map((x) => ({
+        url: x.url,
+        settings: {
+          ...(sitesRef.current.find((l) => l.url === x.url)?.settings ?? FALLBACK_SITE_SETTINGS),
+          ...(x.settings ?? {}),
+        },
+      }));
+      if (JSON.stringify(server) !== JSON.stringify(sitesRef.current)) {
+        sitesRef.current = server;
+        setSites(server);
+      }
+    }
     setServerPatrol(true);
     const last = Math.max(0, ...(data.sites ?? []).map((x) => x.lastRun ?? 0));
     setServerNote(last ? `最後の巡回 ${new Date(last).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })}` : "まだ巡回していません");
@@ -939,8 +986,15 @@ export function ThumbsApp() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ sites, intervalMin: patrolMin, exclude: excludes }),
-      }).catch(() => null);
-    }, 800);
+        // すぐに画面を閉じても、最後まで送る
+        keepalive: true,
+      })
+        .then((res) => {
+          // 伝え終わった（このあとはサーバーの一覧で上書きしてよい）。途中でまた変えていれば、その分はまた送る
+          if (res.ok && JSON.stringify(sitesRef.current) === JSON.stringify(sites)) sitesPending.current = false;
+        })
+        .catch(() => null);
+    }, 300);
     return () => clearTimeout(t);
   }, [serverPatrol, sites, patrolMin, excludes]);
   const runServerPatrol = async () => {
@@ -1141,9 +1195,13 @@ export function ThumbsApp() {
   const removeExclude = (rule: string) => setExcludes((list) => list.filter((r) => r !== rule));
 
   const saveSite = (url: string, settings: CrawlSettings) => {
+    sitesPending.current = true;
     setSites((list) => (list.some((s) => s.url === url) || list.length >= MAX_SITES ? list : [...list, { url, settings }]));
   };
-  const removeSite = (url: string) => setSites((list) => list.filter((s) => s.url !== url));
+  const removeSite = (url: string) => {
+    sitesPending.current = true;
+    setSites((list) => list.filter((s) => s.url !== url));
+  };
 
   const stopJob = (id: string) => controllers.current.get(id)?.abort();
   const removeJob = (id: string) => {
@@ -2527,9 +2585,15 @@ function XHunt({ appOrigin }: { appOrigin: string }) {
         <summary className="cursor-pointer text-[11px] text-neutral-500">使い方（X は、あなたのブラウザでログインして検索します）</summary>
         <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-[11px] leading-relaxed text-neutral-400">
           <li>最初の 1 回だけ：下の「コードをコピー」→ ブックマークを作り、名前を「X から Gofile を集める」、URL をコピーしたコードにする</li>
+          <li>
+            2026 年 12 月の更新で、カード表示の投稿・全角や崩して書いたリンクも拾えるようになり、画面を自動で動かすのをやめました（自動で動かすと X に「人間かどうかの確認」を出されるため）。前に作ったブックマークは、URL をコピーし直したコードに入れ替えてください
+          </li>
           <li>「𝕏 で最新の Gofile を探す」を押す → X の検索結果が開く（X にログインしておく）</li>
-          <li>結果が出たら、ブックマーク「X から Gofile を集める」を押す → 画面が自動で下へ動いて、Gofile のリンクを集める（1〜2 分ほど）</li>
-          <li>このアプリが開いて、集めたフォルダを読みます（前に読んだフォルダは読みません）</li>
+          <li>結果が出たら、ブックマーク「X から Gofile を集める」を押す → 画面の上に青い帯（件数と「送る ▶」）が出る</li>
+          <li>
+            <b>自分の指で、ふつうに下へスクロール</b>する。画面に出てきた投稿から Gofile のリンクを集め続けます（画面は自動では動きません）
+          </li>
+          <li>集め終わったら「送る ▶」（またはもう一度ブックマーク）を押す → このアプリが開いて、集めたフォルダを読みます（前に読んだフォルダは読みません）。やめるときは「×」</li>
         </ol>
         <div className="mt-1.5 flex gap-2">
           <button
