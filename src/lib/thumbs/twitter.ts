@@ -11,6 +11,8 @@
  * 動画は video.twimg.com の MP4（いちばん画質の高いもの）。サムネイル・長さ・投稿の文も一緒にもらえる。
  */
 
+import { findGofileIds } from "./gofileText";
+
 /** 投稿の URL から番号を取り出す（投稿の URL でなければ null） */
 export function tweetIdOf(raw: string): string | null {
   let u: URL;
@@ -188,7 +190,7 @@ export function tweetGofileIds(id: string): string[] {
 /** 返事の中（リンクの本当の行き先・引用された投稿も含む）から、Gofile の共有フォルダの番号を拾う */
 function rememberGofile(id: string, json: unknown) {
   const ids = new Set<string>();
-  for (const m of JSON.stringify(json).replace(/\\\//g, "/").matchAll(/gofile\.io\/d\/([\w-]{4,40})/g)) ids.add(m[1]);
+  for (const id of findGofileIds(JSON.stringify(json), 20)) ids.add(id);
   // ほかのファイル置き場（pixeldrain・Google ドライブ・Dropbox・catbox）の共有リンクも覚える
   const shares = new Set<string>();
   for (const m of JSON.stringify(json).replace(/\\\//g, "/").matchAll(SHARE_RE)) shares.add(m[0]);

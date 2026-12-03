@@ -144,6 +144,8 @@ function knownOf(items: Item[]): { pages: string[]; tweets: string[] } {
 const STORAGE_KEY = "thumbs:v1";
 /** 履歴と登録サイトは「すべて消す」をしても残すので、別の場所に保存する */
 const LIBRARY_KEY = "thumbs:library:v1";
+/** サーバーの登録サイトに、取得の設定が残っていなかったときの設定 */
+const FALLBACK_SITE_SETTINGS: CrawlSettings = { depth: 1, maxPages: 60, maxPagination: 5, crossSite: false, render: "auto", kinds: "all", robots: true };
 const MAX_ITEMS = 5000;
 /** 「サイトで開く」に並べるページの数の上限（1 つの取得あたり） */
 const MAX_GATED = 2000;
@@ -445,6 +447,10 @@ export function ThumbsApp() {
   const [formError, setFormError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [sites, setSites] = useState<SavedSite[]>([]);
+  /**
+   * この画面で ☆ を付けた・外したが、まだサーバーに伝えていない（伝え終わるまでは、サーバーの一覧で上書きしない）
+   */
+  const sitesPending = useRef(false);
   const [excludes, setExcludes] = useState<string[]>([]);
   /** Gofile のアカウントトークン（この端末だけに保存。取得のときにサーバーへ送る） */
   const [gofileToken, setGofileToken] = useState("");
@@ -555,6 +561,24 @@ export function ThumbsApp() {
       /* ignore */
     }
   }, [history, sites, excludes, gofileToken]);
+  // 同じ端末の別のタブ（ホーム画面のアプリとブラウザなど）で登録サイト・履歴・除外リストを変えたら、こちらもそろえる。
+  // そろえないと、古い一覧を持ったままのタブが履歴を保存するときに、外した ☆ を書き戻して復活させてしまう
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== LIBRARY_KEY || !e.newValue) return;
+      try {
+        const library = JSON.parse(e.newValue);
+        if (Array.isArray(library?.history)) setHistory(library.history);
+        if (Array.isArray(library?.sites)) setSites(library.sites.slice(0, MAX_SITES));
+        if (Array.isArray(library?.excludes)) setExcludes(library.excludes.slice(0, MAX_EXCLUDES));
+        if (typeof library?.gofileToken === "string") setGofileToken(library.gofileToken);
+      } catch {
+        /* 壊れたデータは無視 */
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
   useEffect(() => {
     if (!loaded.current) return;
     try {
@@ -846,10 +870,27 @@ export function ThumbsApp() {
     const data = (await res.json().catch(() => null)) as {
       configured?: boolean;
       now?: number;
-      sites?: { url: string; lastRun: number | null; lastFound: number }[];
+      sitesSynced?: boolean;
+      sites?: { url: string; settings?: Partial<CrawlSettings>; lastRun: number | null; lastFound: number }[];
       items?: { id: string; siteUrl: string; kind: string; data: Record<string, unknown>; foundAt: number }[];
     } | null;
     if (!data?.configured) return;
+    // 登録サイト（☆）は、サーバーの一覧にそろえる。
+    // 端末・タブごとに別々の一覧を持っていると、古い一覧を持つ端末が開いたときに、外したサイトをサーバーに登録し直してしまい、
+    // そのサイトの巡回の結果が届いて、☆ を付けていないサイトが復活するため
+    if (data.sitesSynced && Array.isArray(data.sites) && !sitesPending.current) {
+      const server: SavedSite[] = data.sites.slice(0, MAX_SITES).map((x) => ({
+        url: x.url,
+        settings: {
+          ...(sitesRef.current.find((l) => l.url === x.url)?.settings ?? FALLBACK_SITE_SETTINGS),
+          ...(x.settings ?? {}),
+        },
+      }));
+      if (JSON.stringify(server) !== JSON.stringify(sitesRef.current)) {
+        sitesRef.current = server;
+        setSites(server);
+      }
+    }
     setServerPatrol(true);
     const last = Math.max(0, ...(data.sites ?? []).map((x) => x.lastRun ?? 0));
     setServerNote(last ? `最後の巡回 ${new Date(last).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })}` : "まだ巡回していません");
@@ -939,8 +980,15 @@ export function ThumbsApp() {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ sites, intervalMin: patrolMin, exclude: excludes }),
-      }).catch(() => null);
-    }, 800);
+        // すぐに画面を閉じても、最後まで送る
+        keepalive: true,
+      })
+        .then((res) => {
+          // 伝え終わった（このあとはサーバーの一覧で上書きしてよい）。途中でまた変えていれば、その分はまた送る
+          if (res.ok && JSON.stringify(sitesRef.current) === JSON.stringify(sites)) sitesPending.current = false;
+        })
+        .catch(() => null);
+    }, 300);
     return () => clearTimeout(t);
   }, [serverPatrol, sites, patrolMin, excludes]);
   const runServerPatrol = async () => {
@@ -1141,9 +1189,13 @@ export function ThumbsApp() {
   const removeExclude = (rule: string) => setExcludes((list) => list.filter((r) => r !== rule));
 
   const saveSite = (url: string, settings: CrawlSettings) => {
+    sitesPending.current = true;
     setSites((list) => (list.some((s) => s.url === url) || list.length >= MAX_SITES ? list : [...list, { url, settings }]));
   };
-  const removeSite = (url: string) => setSites((list) => list.filter((s) => s.url !== url));
+  const removeSite = (url: string) => {
+    sitesPending.current = true;
+    setSites((list) => list.filter((s) => s.url !== url));
+  };
 
   const stopJob = (id: string) => controllers.current.get(id)?.abort();
   const removeJob = (id: string) => {
