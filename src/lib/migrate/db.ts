@@ -285,6 +285,29 @@ const MIGRATIONS: string[] = [
         primary key (user_id, key)
       );
   `,
+  // 11：AI 秘書が主役の作り。分類をどこでするかの切り替え・操作の記録・移し替えの承認リンク
+  `
+      -- 決まりで分類できなかったメールを、どこで分類するか（server＝このサーバーの AI／assistant＝つないだ AI 秘書）
+      alter table migrate_users add column if not exists classify_by text not null default 'assistant';
+      update migrate_users set classify_by = 'server';   -- これまでの利用者は、これまでどおり
+      -- 利用者のための操作の記録（AI 秘書がしたことを、AI 秘書を通さずに確かめられるように）。文はサーバーが決めた形だけ
+      create table if not exists migrate_activity (
+        id bigint generated always as identity primary key,
+        user_id uuid not null references migrate_users(id) on delete cascade,
+        grant_id uuid,                          -- どの AI 秘書の操作か（画面からの操作は null）
+        text text not null,
+        at timestamptz not null default now()
+      );
+      create index if not exists migrate_activity_user_at on migrate_activity (user_id, at desc);
+      -- AI 秘書が「移し替えを始めたい」と申し込んだ記録。利用者が承認リンクを開いて押したときだけ始まる（番号はハッシュで置く）
+      create table if not exists migrate_move_requests (
+        id_hash text primary key,
+        user_id uuid not null references migrate_users(id) on delete cascade,
+        grant_id uuid not null references migrate_grants(id) on delete cascade,
+        new_mailbox_id uuid not null references migrate_mailboxes(id) on delete cascade,
+        expires_at timestamptz not null
+      );
+  `,
 ];
 
 async function migrate(pool: Pool): Promise<void> {

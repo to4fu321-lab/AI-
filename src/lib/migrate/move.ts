@@ -1,5 +1,6 @@
 import "server-only";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { listText, logActivity } from "./activity";
 import { classify } from "./classify";
 import { bodyText, extractCode, extractLink, isRestricted, relayPolicy } from "./confirm";
 import { db, toService, transaction, UserError, uuid, type MailboxRow, type ServiceRow } from "./db";
@@ -117,7 +118,23 @@ export async function loadMove(userId: string): Promise<MoveState | null> {
   };
 }
 
-/** 移し替えを始める（利用者が、画面から）。移すのは、今も使っている所から、大事な順に決まった数だけ */
+type Client = { query: <R extends object = Record<string, unknown>>(text: string, values?: unknown[]) => Promise<{ rows: R[] }> };
+
+/** 移す対象：今も使っていて、30 日より前から届いているサービスを、大事な順に決まった数だけ */
+async function candidates(c: Client, userId: string, newId: string): Promise<ServiceRow[]> {
+  // 30 日より前から届いているサービスだけ（にせのメールを送りつけて、すぐに対象に紛れ込むことはできない）
+  const services = await c.query<ServiceRow>(
+    `select * from migrate_services where user_id = $1 and mailbox_id <> $2 and status in ('new', 'move') and count > 0 and first_at < now() - interval '${KNOWN_DAYS} days'`,
+    [userId, newId],
+  );
+  const weight = (s: ServiceRow) => (s.signals.auth ?? 0) + (s.signals.security ?? 0) + (s.signals.password ?? 0) + (s.signals.billing ?? 0);
+  return services.rows
+    .filter((s) => toService(s).lane === "move")
+    .sort((a, b) => weight(b) - weight(a) || b.count - a.count || a.id.localeCompare(b.id))
+    .slice(0, MOVE_TASKS);
+}
+
+/** 移し替えを始める（利用者が、承認リンクの画面で押したときだけ）。移すのは、今も使っている所から、大事な順に決まった数だけ */
 export async function startMove(userId: string, newMailboxInput: unknown, grantInput: unknown): Promise<MoveState> {
   const newId = uuid(newMailboxInput);
   const grantId = uuid(grantInput);
@@ -132,16 +149,7 @@ export async function startMove(userId: string, newMailboxInput: unknown, grantI
     if (!grant.rows[0]) throw new UserError("いっしょに進める AI 秘書が見つかりません");
     const starts = await c.query<{ n: number }>("select count(*)::int as n from migrate_moves where user_id = $1 and created_at > now() - interval '24 hours'", [userId]);
     if ((starts.rows[0]?.n ?? 0) >= MAX_STARTS_PER_DAY) throw new UserError(`始められるのは、1 日 ${MAX_STARTS_PER_DAY} 回までです。明日、続きを進めてください`);
-    // 30 日より前から届いているサービスだけ（にせのメールを送りつけて、すぐに対象に紛れ込むことはできない）
-    const services = await c.query<ServiceRow>(
-      `select * from migrate_services where user_id = $1 and mailbox_id <> $2 and status in ('new', 'move') and count > 0 and first_at < now() - interval '${KNOWN_DAYS} days'`,
-      [userId, newId],
-    );
-    const weight = (s: ServiceRow) => (s.signals.auth ?? 0) + (s.signals.security ?? 0) + (s.signals.password ?? 0) + (s.signals.billing ?? 0);
-    const picked = services.rows
-      .filter((s) => toService(s).lane === "move")
-      .sort((a, b) => weight(b) - weight(a) || b.count - a.count || a.id.localeCompare(b.id))
-      .slice(0, MOVE_TASKS);
+    const picked = await candidates(c, userId, newId);
     if (!picked.length) throw new UserError("新しいアドレスに移すサービスが、見つかりませんでした");
     // その AI 秘書に、かかわるアドレスが全部見せてあること
     const scope = grant.rows[0].mailbox_ids;
@@ -156,17 +164,90 @@ export async function startMove(userId: string, newMailboxInput: unknown, grantI
   });
   const state = await loadMove(userId);
   if (!state) throw new UserError("始められませんでした。もう一度お試しください");
+  await logActivity(userId, grantId, `登録アドレスの移し替えを始めました（移し先：${state.newAccount}。${listText(state.tasks.map((t) => t.domain))}）`);
   return state;
 }
 
 /** 移し替えを止める（利用者が、画面から）。すぐに、AI 秘書は何も受け取れなくなる */
 export async function stopMove(userId: string): Promise<void> {
-  await (await db()).query("update migrate_moves set ended_at = now() where user_id = $1 and ended_at is null", [userId]);
+  const r = await (await db()).query("update migrate_moves set ended_at = now() where user_id = $1 and ended_at is null", [userId]);
+  if (r.rowCount) await logActivity(userId, null, "登録アドレスの移し替えを止めました");
+}
+
+// ---------- 承認リンク：AI 秘書が申し込み、利用者がリンクを開いて押したときだけ始まる
+
+/** 承認リンクの有効な時間 */
+const REQUEST_MINUTES = 30;
+export const MOVE_REQUEST_ID = /^[A-Za-z0-9_-]{43}$/;
+
+/** AI 秘書からの「移し替えを始めたい」の申し込み。返すのは、利用者に開いてもらう承認リンク */
+export async function requestMove(principal: Principal, newAccountInput: unknown, origin: string): Promise<unknown> {
+  const pool = await db();
+  const email = (typeof newAccountInput === "string" ? newAccountInput : "").trim().toLowerCase();
+  const box = (await pool.query<MailboxRow>("select * from migrate_mailboxes where user_id = $1 and email = $2", [principal.userId, email])).rows[0];
+  if (!box || (principal.mailboxIds && !principal.mailboxIds.includes(box.id))) throw new UserError(`${email} は、つながっていないか、この AI 秘書には見せられていません`);
+  if (box.source !== "gmail-api") throw new UserError("移し先にできるのは、Gmail でつないだアドレスだけです");
+  const id = randomBytes(32).toString("base64url");
+  await pool.query("delete from migrate_move_requests where user_id = $1 or expires_at < now()", [principal.userId]);
+  await pool.query(`insert into migrate_move_requests (id_hash, user_id, grant_id, new_mailbox_id, expires_at) values ($1, $2, $3, $4, now() + interval '${REQUEST_MINUTES} minutes')`, [sha(id), principal.userId, principal.grantId, box.id]);
+  return {
+    approve_url: `${origin}/migrate/approve?${new URLSearchParams({ req: id })}`,
+    expires_in_minutes: REQUEST_MINUTES,
+    tell_user: "このリンクを利用者に渡し、開いて内容を確かめ、「承認する」を押してもらってください。押されたら、move_plan で進められます。あなたがリンクを開いて押すことはしないでください。",
+  };
+}
+
+export interface MoveRequestInfo {
+  assistant: string;
+  newAccount: string;
+  services: { domain: string; account: string }[];
+}
+
+interface RequestRow {
+  user_id: string;
+  grant_id: string;
+  new_mailbox_id: string;
+}
+
+function requestId(value: unknown): string {
+  if (typeof value !== "string" || !MOVE_REQUEST_ID.test(value)) throw new UserError("この承認リンクは、期限が切れたか、もう使われています。AI 秘書に、もう一度申し込んでもらってください", "expired");
+  return value;
+}
+
+/** 承認の画面に出す、申し込みの中身（移す予定のサービス） */
+export async function moveRequestInfo(userId: string, reqInput: unknown): Promise<MoveRequestInfo> {
+  const pool = await db();
+  const r = await pool.query<RequestRow & { assistant: string; email: string }>(
+    `select q.user_id, q.grant_id, q.new_mailbox_id, g.name as assistant, b.email from migrate_move_requests q
+     join migrate_grants g on g.id = q.grant_id and g.revoked_at is null join migrate_mailboxes b on b.id = q.new_mailbox_id
+     where q.id_hash = $1 and q.user_id = $2 and q.expires_at > now()`,
+    [sha(requestId(reqInput)), userId],
+  );
+  const row = r.rows[0];
+  if (!row) requestId(null);
+  const picked = await candidates(pool as unknown as Client, userId, row.new_mailbox_id);
+  const emails = new Map((await pool.query<{ id: string; email: string }>("select id, email from migrate_mailboxes where user_id = $1", [userId])).rows.map((m) => [m.id, m.email]));
+  return { assistant: row.assistant, newAccount: row.email, services: picked.map((s) => ({ domain: s.domain, account: emails.get(s.mailbox_id) ?? "" })) };
+}
+
+/** 利用者の答え（承認する・しない）。申し込みは 1 回かぎり */
+export async function decideMoveRequest(userId: string, reqInput: unknown, approve: unknown): Promise<MoveState | null> {
+  const taken = await (await db()).query<RequestRow>("delete from migrate_move_requests where id_hash = $1 and user_id = $2 and expires_at > now() returning user_id, grant_id, new_mailbox_id", [
+    sha(requestId(reqInput)),
+    userId,
+  ]);
+  const row = taken.rows[0];
+  if (!row) requestId(null);
+  if (approve !== true) {
+    await logActivity(userId, row.grant_id, "登録アドレスの移し替えの申し込みを、承認しませんでした");
+    return null;
+  }
+  return startMove(userId, row.new_mailbox_id, row.grant_id);
 }
 
 // ---------- ここから下は、AI 秘書（MCP）から呼ぶ
 
-const NOT_RUNNING = "いまは、移し替えを進めていません。利用者に、アカウント引っ越しの画面で「AI 秘書と移す」を押してもらってください（AI 秘書からは始められません）";
+const NOT_RUNNING = "いまは、移し替えを進めていません。始めるには request_move で承認リンクを受け取り、利用者に開いて「承認する」を押してもらってください（AI 秘書だけでは始められません）";
 
 const OTHER_ASSISTANT = "この移し替えは、利用者が選んだ別の AI 秘書と進めています。この AI 秘書からは、進められません";
 
@@ -326,6 +407,7 @@ export async function moveConfirmation(principal: Principal, taskInput: unknown)
         return mustRead(box.email, "確認メールが届きましたが、渡せる形ではありませんでした。利用者に、受信箱で開いてもらってください");
       }
       if (!(await record(key, code ? "code" : "link"))) return mustRead(box.email, "渡せる回数の上限に達したか、移し替えが止められました。利用者に、受信箱で確かめてもらってください");
+      await logActivity(principal.userId, principal.grantId, `${task.domain} の確認メールから、${code ? "確認コード" : "確認リンク"}を AI 秘書に渡しました（${box.email} に届いたもの）`);
       return { status: "found", account: box.email, ...(code ? { code } : { link }) };
     }
   }
@@ -345,6 +427,7 @@ export async function moveReport(principal: Principal, taskInput: unknown, outco
     await c.query("update migrate_move_tasks set state = $2, note = $3, finished_at = now() where id = $1", [task.id, outcome, note]);
     // 「変えた」と報告されたら、台帳も「変更できた」にする。このあと古いアドレスに重要なメールが届けば、「まだ届いています」と出る
     if (outcome === "changed") await c.query("update migrate_services set status = 'done', status_at = now(), updated_at = now() where id = $1 and user_id = $2", [task.service_id, principal.userId]);
+    await logActivity(principal.userId, principal.grantId, `${task.domain}：${{ changed: "登録アドレスを変えたと報告がありました", needs_user: "あなたの手が必要と報告がありました", failed: "変えられなかったと報告がありました" }[outcome]}`);
   });
   const left = await (await db()).query<{ n: number }>("select count(*)::int as n from migrate_move_tasks where move_id = $1 and state in ('todo', 'started')", [task.move_id]);
   return { ok: true, remaining: left.rows[0]?.n ?? 0 };

@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { classify, LOGIN_KINDS, RULES_VERSION, type Kind } from "./classify";
 import { db, getMailbox, transaction, UserError, type MailboxRow } from "./db";
 import { askKinds, hasLlm, LLM_MODEL, patternKey, type Pattern } from "./llm";
+import { getSettings } from "./settings";
 import { clean, isPersonalDomain, maskSecrets, parseFrom, serviceDomain } from "./parse";
 import { gmailApi } from "./sources/gmailApi";
 import { imap } from "./sources/imap";
@@ -38,7 +39,7 @@ export const MAX_MESSAGES = 50_000;
  * ログイン・本人確認にかかわるメールは、件名そのものを保存しない（認証コードや、ログインに使えるリンクが入ることがあるため）。
  * 代わりに、種類を表す決まった言葉を保存する
  */
-const LOGIN_SUBJECT: Partial<Record<Kind, string>> = { auth: "（認証コードのメール）", security: "（ログイン・セキュリティの通知）", password: "（パスワード再設定のメール）" };
+export const LOGIN_SUBJECT: Partial<Record<Kind, string>> = { auth: "（認証コードのメール）", security: "（ログイン・セキュリティの通知）", password: "（パスワード再設定のメール）" };
 
 interface MessageRow {
   id: string;
@@ -135,7 +136,7 @@ async function insertBatch(client: PoolClient, box: Pick<MailboxRow, "id" | "use
 }
 
 /** サービスごとの集計を、記録から作り直す（仕分けの状態・開くページ・メモは変えない） */
-async function rebuild(client: PoolClient, box: Pick<MailboxRow, "id" | "user_id">, domains: string[]): Promise<void> {
+export async function rebuild(client: PoolClient, box: Pick<MailboxRow, "id" | "user_id">, domains: string[]): Promise<void> {
   if (!domains.length) return;
   await client.query(
     `with m as (
@@ -186,8 +187,8 @@ async function reclassify(box: Pick<MailboxRow, "id" | "user_id">): Promise<void
       const changed = old.rows.flatMap((r) => {
         if (LOGIN_KINDS.includes(r.kind)) return [];
         const kind = classify({ subject: r.subject, labels: r.labels, listUnsubscribe: r.has_unsubscribe, precedence: r.precedence });
-        // LLM が決めたものは、新しい決まりでも「分からない（お知らせ）」のままなら、LLM の答えを残す
-        if (r.kind_source === "llm" && kind === "notice") return [];
+        // LLM や AI 秘書が決めたものは、新しい決まりでも「分からない（お知らせ）」のままなら、その答えを残す
+        if ((r.kind_source === "llm" || r.kind_source === "assistant") && kind === "notice") return [];
         return kind === r.kind && r.kind_source === "rule" ? [] : [{ id: r.id, kind, subject: LOGIN_SUBJECT[kind] ?? r.subject }];
       });
       if (changed.length) {
@@ -211,8 +212,10 @@ async function reclassify(box: Pick<MailboxRow, "id" | "user_id">): Promise<void
  * 鍵が無い・時間が無い・呼び出しに失敗した、のどれでも、何もせずに戻る（決まりでの分類のまま）
  */
 async function refine(box: Pick<MailboxRow, "id" | "user_id">, deadline: number): Promise<void> {
-  if (!hasLlm()) return;
+  if (!hasLlm() || !box.user_id) return;
   const pool = await db();
+  // 利用者が「AI 秘書に任せる」にしているときは、このサーバーでは分類しない（AI 秘書が unclassified・classify で行う）
+  if ((await getSettings(box.user_id)).classifyBy !== "server") return;
   const found = await pool.query<{ domain: string; subject: string; n: number; name: string; unsub: boolean }>(
     `select domain, subject, count(*)::int as n, coalesce(max(from_name), '') as name, bool_or(has_unsubscribe) as unsub
      from migrate_messages where mailbox_id = $1 and kind = 'notice' and kind_source = 'rule' and subject <> ''
@@ -278,6 +281,14 @@ async function clearCounts(client: PoolClient, mailboxId: string): Promise<void>
 export async function requestScan(userId: string, mailboxId: string): Promise<void> {
   const box = await getMailbox(userId, mailboxId);
   await (await db()).query("update migrate_mailboxes set requested = true, error = '' where id = $1 and user_id = $2", [box.id, userId]);
+}
+
+/**
+ * つないだばかりのメールボックスを、調べる順番に入れる（AI 秘書から来た人は、画面で「調べる」を押さないため）。
+ * 進めるのは定期実行と、呼び出し側が起こす続きの回
+ */
+export async function startFirstScan(userId: string, email: string): Promise<void> {
+  await (await db()).query("update migrate_mailboxes set requested = true, error = '' where user_id = $1 and email = $2 and not requested", [userId, email]);
 }
 
 /** 止める（進めている所は、読んでいるひとかたまりを終えたところで止まる） */

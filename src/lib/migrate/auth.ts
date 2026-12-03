@@ -92,7 +92,7 @@ export async function finishLogin(code: string, origin: string, nonce: string): 
     // （Google が「このアドレスの持ち主だ」と確かめた人。ほかの人が先にログインしても、渡らない）
     const claimed = await c.query(
       // 合言葉は引き継がない（空にする）。昔の形の合言葉は持ち主と結び付いていないので、本人につなぎ直してもらう
-      `update migrate_mailboxes m set user_id = $1, token_enc = '', requested = false, error = 'もう一度「＋ Gmail をつなぐ」からつないでください（安全のため、つなぎ直しが必要です）'
+      `update migrate_mailboxes m set user_id = $1, token_enc = '', requested = false, error = 'もう一度つないでください（安全のため、つなぎ直しが必要です）。AI 秘書に「メールアドレスをつなぎたい」と頼むか、ページの「＋ つなぐ」から'
        where m.user_id is null and m.email = $2
          and not exists (select 1 from migrate_mailboxes x where x.user_id = $1 and x.email = m.email)`,
       [user.id, user.email],
