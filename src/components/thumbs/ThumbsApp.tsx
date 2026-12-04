@@ -534,9 +534,9 @@ export function ThumbsApp() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [sites, setSites] = useState<SavedSite[]>([]);
   /**
-   * この画面で ☆ を付けた・外したが、まだサーバーに伝えていない（伝え終わるまでは、サーバーの一覧で上書きしない）
+   * この画面で ☆ を付けた・外したが、まだサーバーに伝え終わっていない数（伝え終わるまでは、サーバーの一覧と突き合わせない）
    */
-  const sitesPending = useRef(false);
+  const sitesPending = useRef(0);
   const [excludes, setExcludes] = useState<string[]>([]);
   /** Gofile のアカウントトークン（この端末だけに保存。取得のときにサーバーへ送る） */
   const [gofileToken, setGofileToken] = useState("");
@@ -950,6 +950,19 @@ export function ThumbsApp() {
   const [serverPatrol, setServerPatrol] = useState(false);
   const [serverBusy, setServerBusy] = useState(false);
   const [serverNote, setServerNote] = useState("");
+  const patrolMinRef = useRef(patrolMin);
+  useEffect(() => {
+    patrolMinRef.current = patrolMin;
+  }, [patrolMin]);
+  /** ☆ を 1 つ足した・外したことをサーバーに伝える（画面をすぐ閉じても最後まで送る） */
+  const sendSiteOp = useCallback((body: { op: "add"; site: SavedSite; intervalMin: number } | { op: "remove"; url: string }) => {
+    sitesPending.current++;
+    void fetch("/api/thumbs/patrol", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), keepalive: true })
+      .catch(() => null)
+      .finally(() => {
+        sitesPending.current--;
+      });
+  }, []);
   const pullPatrol = useCallback(async () => {
     let since = 0;
     try {
@@ -962,25 +975,30 @@ export function ThumbsApp() {
     const data = (await res.json().catch(() => null)) as {
       configured?: boolean;
       now?: number;
-      sitesSynced?: boolean;
+      removed?: string[];
       sites?: { url: string; settings?: Partial<CrawlSettings>; lastRun: number | null; lastFound: number }[];
       items?: { id: string; siteUrl: string; kind: string; data: Record<string, unknown>; foundAt: number }[];
     } | null;
     if (!data?.configured) return;
-    // 登録サイト（☆）は、サーバーの一覧にそろえる。
-    // 端末・タブごとに別々の一覧を持っていると、古い一覧を持つ端末が開いたときに、外したサイトをサーバーに登録し直してしまい、
-    // そのサイトの巡回の結果が届いて、☆ を付けていないサイトが復活するため
-    if (data.sitesSynced && Array.isArray(data.sites) && !sitesPending.current) {
-      const server: SavedSite[] = data.sites.slice(0, MAX_SITES).map((x) => ({
-        url: x.url,
-        settings: {
-          ...(sitesRef.current.find((l) => l.url === x.url)?.settings ?? FALLBACK_SITE_SETTINGS),
-          ...(x.settings ?? {}),
-        },
-      }));
-      if (JSON.stringify(server) !== JSON.stringify(sitesRef.current)) {
-        sitesRef.current = server;
-        setSites(server);
+    // 登録サイト（☆）を、サーバーと突き合わせる。一覧を丸ごと置き換えず、1 つずつ足し引きする：
+    //   - どこかの端末で外したサイト（removed）は、この画面からも外す
+    //   - ほかの端末で足したサイト（サーバーにだけある）は、この画面にも足す
+    //   - この画面にだけあるサイトは、サーバーに足す（何かの理由でサーバーから消えていても、ここから戻る）
+    // ☆ が空の端末を開いても、ほかの端末の ☆ は消えない
+    if (Array.isArray(data.sites) && sitesPending.current === 0) {
+      const removed = new Set(Array.isArray(data.removed) ? data.removed : []);
+      const onServer = new Set(data.sites.map((x) => x.url));
+      const kept = sitesRef.current.filter((l) => !removed.has(l.url));
+      const merged: SavedSite[] = [...kept];
+      for (const x of data.sites) {
+        if (merged.length >= MAX_SITES) break;
+        if (removed.has(x.url) || merged.some((l) => l.url === x.url)) continue;
+        merged.push({ url: x.url, settings: { ...FALLBACK_SITE_SETTINGS, ...(x.settings ?? {}) } });
+      }
+      for (const l of kept) if (!onServer.has(l.url)) sendSiteOp({ op: "add", site: l, intervalMin: patrolMinRef.current });
+      if (JSON.stringify(merged) !== JSON.stringify(sitesRef.current)) {
+        sitesRef.current = merged;
+        setSites(merged);
       }
     }
     setServerPatrol(true);
@@ -1048,7 +1066,7 @@ export function ThumbsApp() {
     } catch {
       /* 保存できなくても動く */
     }
-  }, [updateJob]);
+  }, [updateJob, sendSiteOp]);
   useEffect(() => {
     // 保存データを戻した後に 1 回、その後は 2 分おきに受け取る。画面を開いている間は、時刻になったサイトの巡回もサーバーに頼む
     // （サーバーの定期実行の間隔が長くても、開いている間は選んだ間隔で巡回する）
@@ -1064,25 +1082,20 @@ export function ThumbsApp() {
       clearInterval(t);
     };
   }, [pullPatrol]);
-  // 巡回するサイト・間隔・除外リスト・Gofile のトークンが変わったら、サーバーに伝える
+  // 巡回の間隔・除外リストが変わったら、サーバーに伝える（登録サイトは ☆ を押したときに 1 つずつ伝える）
   useEffect(() => {
     if (!serverPatrol || !loaded.current) return;
     const t = setTimeout(() => {
       void fetch("/api/thumbs/patrol", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sites, intervalMin: patrolMin, exclude: excludes }),
+        body: JSON.stringify({ intervalMin: patrolMin, exclude: excludes }),
         // すぐに画面を閉じても、最後まで送る
         keepalive: true,
-      })
-        .then((res) => {
-          // 伝え終わった（このあとはサーバーの一覧で上書きしてよい）。途中でまた変えていれば、その分はまた送る
-          if (res.ok && JSON.stringify(sitesRef.current) === JSON.stringify(sites)) sitesPending.current = false;
-        })
-        .catch(() => null);
+      }).catch(() => null);
     }, 300);
     return () => clearTimeout(t);
-  }, [serverPatrol, sites, patrolMin, excludes]);
+  }, [serverPatrol, patrolMin, excludes]);
   const runServerPatrol = async () => {
     setServerBusy(true);
     try {
@@ -1281,12 +1294,19 @@ export function ThumbsApp() {
   const removeExclude = (rule: string) => setExcludes((list) => list.filter((r) => r !== rule));
 
   const saveSite = (url: string, settings: CrawlSettings) => {
-    sitesPending.current = true;
-    setSites((list) => (list.some((s) => s.url === url) || list.length >= MAX_SITES ? list : [...list, { url, settings }]));
+    const list = sitesRef.current;
+    if (list.some((s) => s.url === url) || list.length >= MAX_SITES) return;
+    const next = [...list, { url, settings }];
+    sitesRef.current = next;
+    setSites(next);
+    // サーバーの巡回が使えるかわからないうちでも送る（使えなければ、サーバーは何もしない）
+    sendSiteOp({ op: "add", site: { url, settings }, intervalMin: patrolMin });
   };
   const removeSite = (url: string) => {
-    sitesPending.current = true;
-    setSites((list) => list.filter((s) => s.url !== url));
+    const next = sitesRef.current.filter((s) => s.url !== url);
+    sitesRef.current = next;
+    setSites(next);
+    sendSiteOp({ op: "remove", url });
   };
 
   const stopJob = (id: string) => controllers.current.get(id)?.abort();

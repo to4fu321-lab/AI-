@@ -5,7 +5,14 @@ import { runPatrol } from "@/lib/thumbs/patrol";
 /**
  * サーバー側の自動巡回の設定と、たまった結果の受け渡し。
  *   GET  ?since=時刻（ミリ秒）… 設定（登録サイトの一覧も）と、その時刻より後に見つかったもの（今も登録されているサイトの分だけ）
- *   POST { sites, intervalMin, exclude, gofileToken } … 巡回するサイトと間隔を保存
+ *   POST { op: "add", site: { url, settings }, intervalMin } … 登録サイト（☆）を 1 つ足す
+ *   POST { op: "remove", url } … 登録サイトを 1 つ外す（外した記録を残す）
+ *   POST { intervalMin, exclude } … 巡回の間隔と除外リストを保存
+ *   POST { sites, intervalMin, exclude } … 古い画面からの一覧（足すだけ。外した記録のあるサイトは足さない）
+ *
+ * 登録サイトは、一覧を丸ごと置き換えず「足す」「外す」の操作だけで変える。
+ * 丸ごと置き換えると、☆ が空の端末（ホーム画面のアプリと Safari は保存場所が別）や古い画面を開いたままの端末が
+ * 一覧を送ったときに、ほかの端末の ☆ まで消えてしまうため
  *   POST { run: true } … 今すぐ巡回 / { run: "due" } … 時刻になったサイトだけ巡回
  */
 export const runtime = "nodejs";
@@ -13,6 +20,28 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 const isHttp = (v: unknown): v is string => typeof v === "string" && /^https?:\/\//.test(v) && v.length < 2000;
+
+/** サーバーで巡回する登録サイトの上限 */
+const MAX_SERVER_SITES = 10;
+/** 外した記録を残す日数 */
+const REMOVED_KEEP_MS = 90 * 24 * 60 * 60 * 1000;
+
+type Pool = NonNullable<Awaited<ReturnType<typeof db>>>;
+
+/** ☆ を外したサイトの記録（URL → 外した時刻）。古いものは忘れる */
+async function removedSites(pool: Pool): Promise<Record<string, number>> {
+  const r = await pool.query<{ value: Record<string, number> }>("select value from thumbs_patrol_meta where key = 'sites_removed'");
+  const all = r.rows[0]?.value ?? {};
+  const out: Record<string, number> = {};
+  for (const [url, at] of Object.entries(all)) if (typeof at === "number" && Date.now() - at < REMOVED_KEEP_MS) out[url] = at;
+  return out;
+}
+
+async function saveRemoved(pool: Pool, removed: Record<string, number>) {
+  await pool.query("insert into thumbs_patrol_meta (key, value) values ('sites_removed', $1) on conflict (key) do update set value = excluded.value", [
+    JSON.stringify(removed),
+  ]);
+}
 
 export async function GET(request: Request) {
   const denied = await guardApi(request, "/api/thumbs/patrol");
@@ -32,12 +61,12 @@ export async function GET(request: Request) {
        order by found_at asc limit 3000`,
       [since],
     );
-    // 画面から登録サイトの一覧を受け取ったことがあるか（あれば、サーバーの一覧を正として、どの端末でも同じ一覧にそろえる）
-    const synced = await pool.query("select 1 from thumbs_patrol_meta where key = 'sites_synced'");
+    // どこかの端末で ☆ を外したサイト（ほかの端末の画面からも外してもらう）
+    const removed = await removedSites(pool);
     return Response.json({
       configured: true,
       now: Date.now(),
-      sitesSynced: (synced.rowCount ?? 0) > 0,
+      removed: Object.keys(removed),
       sites: sites.rows.map((r) => ({ url: r.url, settings: r.settings ?? {}, intervalMin: r.interval_min, lastRun: r.last_run ? Math.round(Number(r.last_run)) : null, lastFound: r.last_found, lastNote: r.last_note })),
       items: items.rows.map((r) => ({ id: r.id, siteUrl: r.site_url, kind: r.kind, data: r.data, foundAt: Math.round(Number(r.found_at)) })),
     });
@@ -50,7 +79,7 @@ export async function POST(request: Request) {
   const denied = await guardApi(request, "/api/thumbs/patrol");
   if (denied) return denied;
   if (!dbConfigured()) return Response.json({ configured: false });
-  let body: { run?: unknown; sites?: unknown; intervalMin?: unknown; exclude?: unknown; gofileToken?: unknown };
+  let body: { run?: unknown; op?: unknown; site?: unknown; url?: unknown; sites?: unknown; intervalMin?: unknown; exclude?: unknown; gofileToken?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -62,35 +91,66 @@ export async function POST(request: Request) {
     // run: true は今すぐ全部、"due" は時刻になったものだけ（画面を開いている間は、画面が時刻を見て頼む）
     if (body.run === true || body.run === "due") return Response.json({ configured: true, ...(await runPatrol((maxDuration - 30) * 1000, body.run === true)) });
 
-    const interval = typeof body.intervalMin === "number" && body.intervalMin >= 0 && body.intervalMin <= 1440 ? Math.round(body.intervalMin) : 0;
-    const sites = (Array.isArray(body.sites) ? body.sites : [])
-      .filter((s): s is { url: string; settings?: unknown } => !!s && typeof s === "object" && isHttp((s as { url?: unknown }).url))
-      .slice(0, 10);
-    const client = await pool.connect();
-    try {
-      await client.query("begin");
-      await client.query("delete from thumbs_patrol_sites where not (url = any($1))", [sites.map((s) => s.url)]);
-      // 外したサイトの、まだ画面に渡していない見つけたものも捨てる
-      await client.query("delete from thumbs_patrol_items where not (site_url = any($1))", [sites.map((s) => s.url)]);
-      for (const s of sites) {
-        await client.query(
-          `insert into thumbs_patrol_sites (url, settings, interval_min) values ($1, $2, $3)
-           on conflict (url) do update set settings = excluded.settings, interval_min = excluded.interval_min`,
-          [s.url, JSON.stringify(s.settings && typeof s.settings === "object" ? s.settings : {}), interval],
-        );
+    const interval = typeof body.intervalMin === "number" && body.intervalMin >= 0 && body.intervalMin <= 1440 ? Math.round(body.intervalMin) : null;
+    const settingsOf = (v: unknown) => JSON.stringify(v && typeof v === "object" ? v : {});
+    const addSite = async (url: string, settings: unknown) => {
+      await pool.query(
+        `insert into thumbs_patrol_sites (url, settings, interval_min) values ($1, $2, $3)
+         on conflict (url) do update set settings = excluded.settings, interval_min = excluded.interval_min`,
+        [url, settingsOf(settings), interval ?? 0],
+      );
+    };
+
+    // --- ☆ を 1 つ足す（外した記録があれば消す） ---
+    if (body.op === "add") {
+      const site = body.site as { url?: unknown; settings?: unknown } | undefined;
+      if (!site || !isHttp(site.url)) return Response.json({ error: "URL が正しくありません" }, { status: 400 });
+      const count = await pool.query<{ n: string }>("select count(*) as n from thumbs_patrol_sites where url <> $1", [site.url]);
+      if (Number(count.rows[0]?.n ?? 0) >= MAX_SERVER_SITES) return Response.json({ error: "登録サイトがいっぱいです" }, { status: 409 });
+      await addSite(site.url, site.settings);
+      const removed = await removedSites(pool);
+      if (removed[site.url]) {
+        delete removed[site.url];
+        await saveRemoved(pool, removed);
       }
-      const exclude = Array.isArray(body.exclude) ? body.exclude.filter((r): r is string => typeof r === "string" && r.length < 300).slice(0, 200) : [];
-      // 巡回用の Gofile トークンは、ここでは上書きしない（利用者ごとに「🔑 Gofile の設定」から足す。/api/thumbs/gofile-tokens）
-      await client.query("insert into thumbs_patrol_meta (key, value) values ('exclude', $1) on conflict (key) do update set value = excluded.value", [JSON.stringify(exclude)]);
-      await client.query("insert into thumbs_patrol_meta (key, value) values ('sites_synced', $1) on conflict (key) do update set value = excluded.value", [JSON.stringify(Date.now())]);
-      await client.query("commit");
-    } catch (err) {
-      await client.query("rollback").catch(() => {});
-      throw err;
-    } finally {
-      client.release();
+      return Response.json({ configured: true, ok: true });
     }
-    return Response.json({ configured: true, saved: sites.length, intervalMin: interval });
+    // --- ☆ を 1 つ外す（外した記録を残す。古い一覧を持つ端末から、また足されないように） ---
+    if (body.op === "remove") {
+      if (!isHttp(body.url)) return Response.json({ error: "URL が正しくありません" }, { status: 400 });
+      await pool.query("delete from thumbs_patrol_sites where url = $1", [body.url]);
+      // 外したサイトの、まだ画面に渡していない見つけたものも捨てる
+      await pool.query("delete from thumbs_patrol_items where site_url = $1", [body.url]);
+      const removed = await removedSites(pool);
+      removed[body.url] = Date.now();
+      await saveRemoved(pool, removed);
+      return Response.json({ configured: true, ok: true });
+    }
+
+    // --- 古い画面からの一覧：足すだけ（消さない）。外した記録のあるサイトは足さない ---
+    let added = 0;
+    if (Array.isArray(body.sites)) {
+      const removed = await removedSites(pool);
+      const have = await pool.query<{ n: string }>("select count(*) as n from thumbs_patrol_sites");
+      let room = MAX_SERVER_SITES - Number(have.rows[0]?.n ?? 0);
+      for (const raw of body.sites.slice(0, 10)) {
+        const site = raw as { url?: unknown; settings?: unknown } | null;
+        if (!site || !isHttp(site.url) || removed[site.url]) continue;
+        const exists = await pool.query("select 1 from thumbs_patrol_sites where url = $1", [site.url]);
+        if (exists.rowCount) continue;
+        if (room-- <= 0) break;
+        await addSite(site.url, site.settings);
+        added++;
+      }
+    }
+    // --- 巡回の間隔・除外リスト ---
+    if (interval !== null) await pool.query("update thumbs_patrol_sites set interval_min = $1", [interval]);
+    if (Array.isArray(body.exclude)) {
+      const exclude = body.exclude.filter((r): r is string => typeof r === "string" && r.length < 300).slice(0, 200);
+      // 巡回用の Gofile トークンは、ここでは上書きしない（利用者ごとに「🔑 Gofile の設定」から足す。/api/thumbs/gofile-tokens）
+      await pool.query("insert into thumbs_patrol_meta (key, value) values ('exclude', $1) on conflict (key) do update set value = excluded.value", [JSON.stringify(exclude)]);
+    }
+    return Response.json({ configured: true, added, intervalMin: interval });
   } catch (err) {
     return Response.json({ configured: true, error: err instanceof Error ? err.message.slice(0, 200) : String(err) }, { status: 500 });
   }
