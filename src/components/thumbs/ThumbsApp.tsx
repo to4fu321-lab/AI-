@@ -287,7 +287,11 @@ async function explainPlayback(item: Item, res: Response, code?: number): Promis
     if (r2?.status === 206) info = readMediaInfo(head, await readUpTo(r2, TAIL_BYTES));
     else await r2?.body?.cancel().catch(() => {});
   }
-  const size = Number.isFinite(total) ? `${(total / 1024 / 1024).toFixed(total > 100 * 1024 * 1024 ? 0 : 1)}MB` : "不明";
+  const size = !Number.isFinite(total)
+    ? "不明"
+    : total < 1024 * 1024
+      ? `${Math.max(1, Math.round(total / 1024))}KB`
+      : `${(total / 1024 / 1024).toFixed(total > 100 * 1024 * 1024 ? 0 : 1)}MB`;
   const facts = [
     `入れ物 ${info.container === "mkv/webm" ? "MKV/WebM" : info.container.toUpperCase()}`,
     info.video ? `映像 ${codecName(info.video)}` : "",
