@@ -9,6 +9,7 @@ import { dedupeMedia, mediaKey, SeenMedia } from "@/lib/thumbs/dedupe";
 import { isItemExcluded, MAX_EXCLUDES, normalizeRule } from "@/lib/thumbs/exclude";
 import { videoApiUrls } from "@/lib/thumbs/videoApis";
 import { reviveKeyOf } from "@/lib/thumbs/reviveKey";
+import { codecName, codecProbe, readMediaInfo } from "@/lib/thumbs/mp4Info";
 import { xGofileBookmarklet, xGofileSearchUrl } from "./gofileBookmarklet";
 import { Library, MAX_HISTORY, MAX_SITES, type CrawlSettings, type HistoryEntry, type SavedSite } from "./Library";
 
@@ -245,6 +246,91 @@ export function proxyUrl(
   if (opts.download) p.set("dl", "1");
   if (opts.name) p.set("name", opts.name);
   return `/api/thumbs/media?${p}`;
+}
+
+/** 再生できなかった理由を調べるとき、ファイルの先頭から読む量（MP4 の目次は、たいていこの中にある） */
+const HEAD_BYTES = 512 * 1024;
+/** 目次が先頭になかったとき、末尾から読む量 */
+const TAIL_BYTES = 1024 * 1024;
+
+/** 返事の中身を、決めた量まで読む（それ以上は読まずに切る） */
+async function readUpTo(res: Response, limit: number): Promise<Uint8Array> {
+  if (!res.body) return new Uint8Array(0);
+  const reader = res.body.getReader();
+  const out = new Uint8Array(limit);
+  let size = 0;
+  while (size < limit) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const take = Math.min(value.length, limit - size);
+    out.set(value.subarray(0, take), size);
+    size += take;
+  }
+  await reader.cancel().catch(() => {});
+  return out.subarray(0, size);
+}
+
+const MEDIA_ERROR_NAMES: Record<number, string> = { 1: "途中で止められた", 2: "通信の失敗", 3: "中身を読み解けない", 4: "形式に対応していない" };
+
+/**
+ * 再生できなかった動画の、先頭（と末尾）を見て、理由を具体的な言葉にする。
+ * res：サーバー経由で先頭を頼んだ返事（成功したもの）。code：ブラウザが伝えてきた失敗の種類
+ */
+async function explainPlayback(item: Item, res: Response, code?: number): Promise<string> {
+  const partial = res.status === 206;
+  const total = Number(/\/(\d+)\s*$/.exec(res.headers.get("content-range") ?? "")?.[1]) || Number(res.headers.get("content-length")) || NaN;
+  const head = await readUpTo(res, HEAD_BYTES);
+  let info = readMediaInfo(head);
+  // MP4 の目次（moov）がファイルの後ろにあるときは、末尾も読む
+  if (info.container === "mp4" && !info.moovFound && partial && total > head.length) {
+    const r2 = await fetch(proxyUrl(item), { headers: { range: `bytes=-${TAIL_BYTES}` } }).catch(() => null);
+    if (r2?.status === 206) info = readMediaInfo(head, await readUpTo(r2, TAIL_BYTES));
+    else await r2?.body?.cancel().catch(() => {});
+  }
+  const size = !Number.isFinite(total)
+    ? "不明"
+    : total < 1024 * 1024
+      ? `${Math.max(1, Math.round(total / 1024))}KB`
+      : `${(total / 1024 / 1024).toFixed(total > 100 * 1024 * 1024 ? 0 : 1)}MB`;
+  const facts = [
+    `入れ物 ${info.container === "mkv/webm" ? "MKV/WebM" : info.container.toUpperCase()}`,
+    info.video ? `映像 ${codecName(info.video)}` : "",
+    info.audio ? `音声 ${codecName(info.audio)}` : "",
+    `大きさ ${size}`,
+    code ? `ブラウザの答え「${MEDIA_ERROR_NAMES[code] ?? code}」` : "",
+  ].filter(Boolean);
+  const detail = `\n［調べた結果］${facts.join("・")}`;
+  const elsewhere = "「ダウンロード」して、VLC などの動画アプリで開いてください";
+
+  if (info.container === "html")
+    return `動画ではなく Web ページが返ってきました。置き場（Gofile など）がダウンロードを断っています（期限切れ・アクセスの制限）。時間をおいてもう一度試してください。${detail}`;
+  if (info.container === "mkv/webm" || info.container === "avi" || info.container === "flv" || info.container === "mpeg-ts") {
+    const name = info.container === "mkv/webm" ? "MKV/WebM" : info.container.toUpperCase();
+    return `ファイルの名前は動画（${fileExt(item.src)}）ですが、中身は ${name} という別の形式で、この端末のブラウザでは再生できません。${elsewhere}。${detail}`;
+  }
+  if (info.container === "mp4") {
+    const probe = codecProbe(info.video);
+    const can = probe ? document.createElement("video").canPlayType(probe) : "maybe";
+    if (info.video === "hev1")
+      return `映像は H.265（HEVC）ですが、「hev1」という名札で保存されています。iPhone・Mac の Safari は、同じ H.265 でも「hvc1」の名札でないと再生しません。${elsewhere}。${detail}`;
+    if (probe && !can) return `映像の圧縮の方式が ${codecName(info.video)} で、この端末のブラウザは再生できません。${elsewhere}。${detail}`;
+    if (!info.moovFound)
+      return `動画の目次（moov）が見つかりませんでした。ファイルが途中までしか上がっていないか、壊れている可能性があります。${detail}`;
+  }
+  if (!partial)
+    return `置き場が「途中から読む」読み方（Range）に答えず、大きさもわからないため、iPhone の Safari では再生できません。「ダウンロード」を試してください。${detail}`;
+  if (code === 2)
+    return `読み込みの途中で通信が切れました（置き場が混んでいる・電波が弱いなど）。「もう一度再生する」を押してください。${detail}`;
+  return `形式には問題がなさそうですが、再生できませんでした。置き場が一時的に読み込みを断った可能性があります。「もう一度再生する」を押してください。${detail}`;
+}
+
+/** URL の拡張子（.mp4 など。なければ「動画」） */
+function fileExt(url: string): string {
+  try {
+    return /\.[a-z0-9]{2,4}$/i.exec(new URL(url).pathname)?.[0] ?? "動画";
+  } catch {
+    return "動画";
+  }
 }
 
 /** 確かめてからこの時間がたったものは、確かめ直してから表示する（期限付きの URL が切れることがあるため） */
@@ -2460,7 +2546,7 @@ function Thumb({
  *   2. 駄目ならこちらのサーバー経由（元ページを Referer として名乗る）
  * 配信形式（HLS）は、iPhone ならそのまま、ほかのブラウザでは hls.js で再生する。
  */
-function VideoPlayer({ item, onGiveUp, onStage }: { item: Item; onGiveUp: () => void; onStage: (stage: "direct" | "proxy") => void }) {
+function VideoPlayer({ item, onGiveUp, onStage }: { item: Item; onGiveUp: (code?: number) => void; onStage: (stage: "direct" | "proxy") => void }) {
   const ref = useRef<HTMLVideoElement>(null);
   // 合言葉（Cookie）が要る動画（Gofile など）は、この端末から直接は読めないので最初からサーバー経由
   const [stage, setStage] = useState<"direct" | "proxy">(item.cookie ? "proxy" : "direct");
@@ -2487,7 +2573,8 @@ function VideoPlayer({ item, onGiveUp, onStage }: { item: Item; onGiveUp: () => 
       cancelled = true;
       if (v.currentTime > 0) resumeAt.current = v.currentTime;
       if (stage === "direct") setStage("proxy");
-      else giveUp.current();
+      // ブラウザが伝えてきた失敗の種類（1 中断・2 通信・3 読み解けない・4 対応していない）も渡す
+      else giveUp.current(v.error?.code);
     };
     const onMeta = () => {
       started = true;
@@ -2849,6 +2936,8 @@ function Viewer({
   const [stage, setStage] = useState<"direct" | "proxy">("direct");
   /** 再生・表示できなかった理由（サーバー経由でも駄目だったとき、調べて出す） */
   const [playError, setPlayError] = useState<string | null>(null);
+  /** 「もう一度再生」を押した回数（再生の部品を作り直すため） */
+  const [retry, setRetry] = useState(0);
   const touch = useRef<{ x: number; y: number } | null>(null);
 
   const go = useCallback(
@@ -2916,10 +3005,14 @@ function Viewer({
   };
   const fileName = decodeURIComponent(new URL(item.src).pathname.split("/").pop() || "") || undefined;
 
-  /** 直接もサーバー経由も駄目だったとき、サーバー経由で少しだけ取りに行って理由を調べる */
-  const diagnose = useCallback(async () => {
+  /**
+   * 直接もサーバー経由も駄目だったとき、サーバー経由でファイルの先頭（と末尾）を少し取りに行って理由を調べる。
+   * 「データが届くか」だけでなく、中身の本当の形式・映像と音声の方式（コーデック）・途中から読めるかまで見て、
+   * 何が原因かを具体的に伝える
+   */
+  const diagnose = useCallback(async (code?: number) => {
     try {
-      const res = await fetch(proxyUrl(item), { headers: { range: "bytes=0-1" } });
+      const res = await fetch(proxyUrl(item), { headers: { range: `bytes=0-${HEAD_BYTES - 1}` } });
       if (!res.ok) {
         const text = (await res.text().catch(() => "")).slice(0, 120);
         if (res.status === 401) {
@@ -2940,8 +3033,7 @@ function Viewer({
         setRemoved(`リンク切れでした（${text || `HTTP ${res.status}`}）。一覧に「⚠ リンク切れ」の印を付けて残しました`);
         onBroken(item.id);
       } else {
-        const type = res.headers.get("content-type") ?? "不明";
-        setPlayError(`動画のデータは届いていますが、この端末では再生できない形式です（${type}）。「動画を直接開く」か「ダウンロード」を試してください。`);
+        setPlayError(await explainPlayback(item, res, code));
       }
     } catch {
       setPlayError("通信できませんでした。電波の状態を確認してください。");
@@ -3003,7 +3095,7 @@ function Viewer({
       />
     );
   } else if (item.kind === "video") {
-    body = <VideoPlayer key={item.id} item={item} onStage={setStage} onGiveUp={() => void diagnose()} />;
+    body = <VideoPlayer key={`${item.id}-${retry}`} item={item} onStage={setStage} onGiveUp={(code) => void diagnose(code)} />;
   } else {
     body = (
       // eslint-disable-next-line @next/next/no-img-element
@@ -3077,6 +3169,18 @@ function Viewer({
         {playError && (
           <div className="whitespace-pre-line rounded-lg bg-red-500/20 px-3 py-2 text-xs text-red-200">
             ⚠ {playError}
+            {item.kind === "video" && !saved && !item.dead && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPlayError(null);
+                  setRetry((n) => n + 1);
+                }}
+                className="mt-2 block w-full rounded-full bg-white/15 py-1.5 text-xs font-bold text-white"
+              >
+                ↻ もう一度再生する
+              </button>
+            )}
           </div>
         )}
         {item.title && <p className="line-clamp-2 text-sm">{item.title}</p>}
