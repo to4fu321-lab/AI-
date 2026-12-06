@@ -134,22 +134,26 @@ export function codecName(tag: string | undefined): string {
   return t;
 }
 
-/** ブラウザに「この方式を再生できるか」を聞くための、代表的な書き方 */
-export function codecProbe(tag: string | undefined): string | null {
+/**
+ * ブラウザに「この方式を再生できるか」を聞くための、代表的な書き方（いくつか）。
+ * canPlayType は、書き方の「レベル」（大きさの上限）が端末の対応を超えていると「できない」と答えるので、
+ * 1 つだけで決めつけず、低いレベル・高いレベルを両方聞いて、1 つでも「できる」と答えれば再生できるとみなす
+ */
+export function codecProbes(tag: string | undefined): string[] {
   switch (tag) {
     case "avc1":
     case "avc3":
-      return `video/mp4; codecs="${tag}.42E01E"`;
+      return [`video/mp4; codecs="${tag}.42E01E"`, `video/mp4; codecs="${tag}.640028"`];
     case "hvc1":
     case "hev1":
-      return `video/mp4; codecs="${tag}.1.6.L93.B0"`;
+      return [`video/mp4; codecs="${tag}.1.6.L93.B0"`, `video/mp4; codecs="${tag}.1.6.L120.B0"`];
     case "av01":
-      return 'video/mp4; codecs="av01.0.05M.08"';
+      return ["00M.08", "01M.08", "04M.08", "05M.08", "08M.08", "00M.10", "05M.10"].map((c) => `video/mp4; codecs="av01.0.${c}"`);
     case "vp09":
-      return 'video/mp4; codecs="vp09.00.10.08"';
+      return ['video/mp4; codecs="vp09.00.10.08"', 'video/mp4; codecs="vp09.00.41.08"'];
     case "mp4v":
-      return 'video/mp4; codecs="mp4v.20.8"';
+      return ['video/mp4; codecs="mp4v.20.8"'];
     default:
-      return null;
+      return [];
   }
 }
