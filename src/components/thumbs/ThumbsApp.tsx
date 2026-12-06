@@ -9,7 +9,7 @@ import { dedupeMedia, mediaKey, SeenMedia } from "@/lib/thumbs/dedupe";
 import { isItemExcluded, MAX_EXCLUDES, normalizeRule } from "@/lib/thumbs/exclude";
 import { videoApiUrls } from "@/lib/thumbs/videoApis";
 import { reviveKeyOf } from "@/lib/thumbs/reviveKey";
-import { codecName, codecProbe, readMediaInfo } from "@/lib/thumbs/mp4Info";
+import { codecName, codecProbes, readMediaInfo } from "@/lib/thumbs/mp4Info";
 import { xGofileBookmarklet, xGofileSearchUrl } from "./gofileBookmarklet";
 import { Library, MAX_HISTORY, MAX_SITES, type CrawlSettings, type HistoryEntry, type SavedSite } from "./Library";
 
@@ -309,11 +309,13 @@ async function explainPlayback(item: Item, res: Response, code?: number): Promis
     return `ファイルの名前は動画（${fileExt(item.src)}）ですが、中身は ${name} という別の形式で、この端末のブラウザでは再生できません。${elsewhere}。${detail}`;
   }
   if (info.container === "mp4") {
-    const probe = codecProbe(info.video);
-    const can = probe ? document.createElement("video").canPlayType(probe) : "maybe";
+    const probes = codecProbes(info.video);
+    const el = document.createElement("video");
+    // 書き方のレベルによって答えが変わるので、1 つでも「できる」があれば再生できる方式とみなす
+    const can = probes.length ? probes.some((q) => el.canPlayType(q) !== "") : true;
     if (info.video === "hev1")
       return `映像は H.265（HEVC）ですが、「hev1」という名札で保存されています。iPhone・Mac の Safari は、同じ H.265 でも「hvc1」の名札でないと再生しません。${elsewhere}。${detail}`;
-    if (probe && !can) return `映像の圧縮の方式が ${codecName(info.video)} で、この端末のブラウザは再生できません。${elsewhere}。${detail}`;
+    if (probes.length && !can) return `映像の圧縮の方式が ${codecName(info.video)} で、この端末のブラウザは再生できません。${elsewhere}。${detail}`;
     if (!info.moovFound)
       return `動画の目次（moov）が見つかりませんでした。ファイルが途中までしか上がっていないか、壊れている可能性があります。${detail}`;
   }
