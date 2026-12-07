@@ -36,6 +36,7 @@ export async function POST(request: Request) {
     skipHosts?: unknown;
     html?: unknown;
     knownGofile?: unknown;
+    gofilePasswords?: unknown;
     knownPages?: unknown;
     knownTweets?: unknown;
     gofileToken?: unknown;
@@ -75,6 +76,14 @@ export async function POST(request: Request) {
     knownGofile: Array.isArray(body.knownGofile)
       ? body.knownGofile.filter((c): c is string => typeof c === "string" && /^[\w-]{4,40}$/.test(c)).slice(0, 5000)
       : [],
+    gofilePasswords:
+      body.gofilePasswords && typeof body.gofilePasswords === "object"
+        ? Object.fromEntries(
+            Object.entries(body.gofilePasswords as Record<string, unknown>)
+              .filter((e): e is [string, string] => /^[\w-]{4,40}$/.test(e[0]) && typeof e[1] === "string" && /^[0-9a-f]{64}$/.test(e[1]))
+              .slice(0, 100),
+          )
+        : undefined,
     knownPages: Array.isArray(body.knownPages)
       ? body.knownPages.filter((u): u is string => typeof u === "string" && u.length < 2000 && /^https?:\/\//i.test(u)).slice(0, 5000)
       : [],
