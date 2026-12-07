@@ -115,6 +115,8 @@ interface Job {
 }
 
 type Filter = "all" | "image" | "video" | "new" | "dead";
+/** 一覧の並び順（found：見つけた順 / popular：置き場のダウンロード回数が多い順 / uploaded：置き場に上がったのが新しい順） */
+type Sort = "found" | "popular" | "uploaded";
 
 /** X の投稿の番号（投稿の URL・番号の入った保存サイトの URL から。なければ null） */
 const tweetIdIn = (url: string): string | null =>
@@ -326,6 +328,23 @@ async function explainPlayback(item: Item, res: Response, code?: number): Promis
   return `形式には問題がなさそうですが、再生できませんでした。置き場が一時的に読み込みを断った可能性があります。「もう一度再生する」を押してください。${detail}`;
 }
 
+/**
+ * 並べ替えの比べ方。回数・時刻がわからないものは後ろへ（その中では見つけた順のまま）。
+ * Array.prototype.sort は同じ値の順番を保つので、見つけた順が崩れない
+ */
+function compareBy(sort: Sort): ((a: Item, b: Item) => number) | undefined {
+  if (sort === "popular") return (a, b) => (b.downloads ?? -1) - (a.downloads ?? -1);
+  if (sort === "uploaded") return (a, b) => (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0);
+  return undefined;
+}
+
+/** 回数を短く（1234 → 1.2千、56789 → 5.7万） */
+function shortCount(n: number): string {
+  if (n >= 10000) return `${(n / 10000).toFixed(n >= 100000 ? 0 : 1)}万`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}千`;
+  return String(n);
+}
+
 /** URL の拡張子（.mp4 など。なければ「動画」） */
 function fileExt(url: string): string {
   try {
@@ -529,6 +548,7 @@ export function ThumbsApp() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [items, setItems] = useState<Item[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
+  const [sort, setSort] = useState<Sort>("found");
   const [jobFilter, setJobFilter] = useState<string | null>(null);
   // 拡大表示しているもの（id で覚える。新しいものが上に足されても、見ているものが入れ替わらないように）
   const [viewerId, setViewerId] = useState<string | null>(null);
@@ -581,6 +601,7 @@ export function ThumbsApp() {
       const view = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "null");
       if (typeof view?.tile === "number") setTile(Math.min(TILE_SIZES.length - 1, Math.max(0, Math.round(view.tile))));
       if (view?.shape === "wide" || view?.shape === "square") setShape(view.shape);
+      if (view?.sort === "popular" || view?.sort === "uploaded") setSort(view.sort);
       const off = JSON.parse(localStorage.getItem(HUNT_OFF_KEY) ?? "[]");
       if (Array.isArray(off)) setHuntOff(off.filter((x): x is string => typeof x === "string").slice(0, 30));
       const fold = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "null");
@@ -670,11 +691,11 @@ export function ThumbsApp() {
   useEffect(() => {
     if (!loaded.current) return;
     try {
-      localStorage.setItem(VIEW_KEY, JSON.stringify({ tile, shape }));
+      localStorage.setItem(VIEW_KEY, JSON.stringify({ tile, shape, sort }));
     } catch {
       /* ignore */
     }
-  }, [tile, shape]);
+  }, [tile, shape, sort]);
 
   /** 履歴の先頭に入れる（同じ URL があれば置き換え） */
   const recordHistory = useCallback((entry: HistoryEntry) => {
@@ -807,6 +828,15 @@ export function ThumbsApp() {
                     const known = new SeenMedia(list);
                     const ids = new Set(list.map((i) => i.id));
                     const fresh: Item[] = [];
+                    // もう一覧にあるものでも、置き場の回数が届いたら新しい数に直す（並べ替えに使うため）
+                    const counted = new Map(incoming.filter((i) => i.downloads !== undefined || i.uploadedAt).map((i) => [i.id, i]));
+                    let recount = false;
+                    for (let n = 0; counted.size && n < list.length; n++) {
+                      const c = counted.get(list[n].id);
+                      if (!c || (c.downloads === list[n].downloads && (c.uploadedAt ?? list[n].uploadedAt) === list[n].uploadedAt)) continue;
+                      recount = true;
+                      list[n] = { ...list[n], downloads: c.downloads ?? list[n].downloads, uploadedAt: c.uploadedAt ?? list[n].uploadedAt };
+                    }
                     for (const i of incoming) {
                       if (ids.has(i.id) || known.has(i) || isItemExcluded(i, excludesRef.current)) continue;
                       ids.add(i.id);
@@ -815,7 +845,7 @@ export function ThumbsApp() {
                       fresh.push({ ...i, jobId: id, checked: i.checked ? Date.now() : undefined, addedAt: Date.now() });
                     }
                     // 新しく見つけたものを上に並べる
-                    return fresh.length || list.length !== before.length || prev !== before ? [...fresh, ...list].slice(0, MAX_ITEMS) : before;
+                    return fresh.length || recount || list.length !== before.length || prev !== before ? [...fresh, ...list].slice(0, MAX_ITEMS) : before;
                   });
                 }
               }
@@ -1520,8 +1550,8 @@ export function ThumbsApp() {
                   ? i.kind === "image"
                   : i.kind !== "image")) &&
           (!jobFilter || i.jobId === jobFilter),
-      ),
-    [shown, filter, jobFilter, newSince],
+      ).sort(compareBy(sort)),
+    [shown, filter, jobFilter, newSince, sort],
   );
   const viewerIndex = viewerId ? visible.findIndex((i) => i.id === viewerId) : -1;
   const viewer = viewerIndex >= 0 ? viewerIndex : null;
@@ -1915,6 +1945,17 @@ export function ThumbsApp() {
                 {label} <span className="opacity-60">{counts[value]}</span>
               </button>
             ))}
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value as Sort)}
+              aria-label="並び順"
+              title="並び順（ダウンロード回数・上がった日は、Gofile が教えてくれたものだけ。わからないものは後ろに並びます）"
+              className="h-7 rounded-full bg-neutral-200/70 px-2.5 text-xs font-bold text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+            >
+              <option value="found">↕ 見つけた順</option>
+              <option value="popular">⬇ 人気順</option>
+              <option value="uploaded">🕒 上がった日順</option>
+            </select>
             <div className="ml-auto flex items-center gap-1.5 text-xs text-neutral-500" title="一覧の大きさ（スマホは 2 本指のピンチ、パソコンは Ctrl + ホイールでも変えられます）">
               <button
                 type="button"
@@ -2537,9 +2578,17 @@ function Thumb({
       >
         {small ? (video ? "🎬" : "🖼") : video ? "🎬 動画" : "🖼 画像"}
       </span>
-      {item.format && !small && (
-        <span className="absolute bottom-1 left-1 max-w-[60%] truncate rounded bg-black/60 px-1 py-0.5 text-[9px] font-semibold text-white">
-          {item.format}
+      {((item.format && !small) || item.downloads !== undefined) && (
+        <span className="absolute bottom-1 left-1 flex max-w-[65%] items-center gap-0.5">
+          {item.format && !small && <span className="min-w-0 truncate rounded bg-black/60 px-1 py-0.5 text-[9px] font-semibold text-white">{item.format}</span>}
+          {item.downloads !== undefined && (
+            <span
+              title={`Gofile でのダウンロード回数 ${item.downloads.toLocaleString("ja-JP")} 回`}
+              className={`shrink-0 rounded bg-black/70 font-bold tabular-nums text-white ${small ? "px-1 text-[8px]" : "px-1 py-0.5 text-[9px]"}`}
+            >
+              ⬇{shortCount(item.downloads)}
+            </span>
+          )}
         </span>
       )}
       {duration ? (

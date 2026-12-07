@@ -905,6 +905,8 @@ export async function* crawl(
           title: f.name,
           format: "Gofile",
           cookie: f.cookie,
+          ...(f.downloads !== undefined ? { downloads: f.downloads } : {}),
+          ...(f.uploadedAt ? { uploadedAt: f.uploadedAt } : {}),
         });
       }
     }
