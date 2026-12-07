@@ -183,6 +183,8 @@ async function cached(code: string): Promise<GofileResult | null> {
   const row = r?.rows[0];
   if (!row || Number(row.age) > (row.error ? CACHE_GONE_MS : CACHE_OK_MS)) return null;
   if (!row.error && Number(row.at_ms) < CACHE_SINCE) return null;
+  // 「パスワード付き」で読めなかった覚え：画面がパスワードの入力欄を出せるように印を付ける（前の版で覚えた古い文も、今の文に直す）
+  if (row.error && /パスワード/.test(row.error)) return { files: [], error: describe("error-passwordRequired"), locked: "need" };
   return row.error ? { files: [], error: row.error } : { files: row.files };
 }
 
