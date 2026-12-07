@@ -42,7 +42,13 @@ type ReviveRow = {
   foundAt: number | null;
   /** Google ドライブに保存したときの、ドライブのファイルの番号 */
   driveId?: string | null;
+  /** device：本体に綺麗に保存したい印（サーバーは一時保存して知らせる。本体に移したら一時保存を消す） */
+  target?: "device" | null;
 };
+
+const REVIVE_API = "/api/thumbs/revive";
+const postRevive = (body: unknown) =>
+  fetch(REVIVE_API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
 
 /** 保存先の Google ドライブの状態 */
 type DriveInfo = { configured: boolean; connected: boolean; email?: string; database?: boolean; redirectUri?: string };
@@ -124,6 +130,15 @@ type Filter = "all" | "image" | "video" | "new" | "dead";
  */
 type Sort = "found" | "popular" | "uploaded" | "long" | "short" | "big" | "small";
 const SORTS: Sort[] = ["found", "popular", "uploaded", "long", "short", "big", "small"];
+const SORT_LABELS: Record<Sort, string> = {
+  found: "見つけた順",
+  popular: "人気順",
+  uploaded: "上がった日順",
+  long: "長い順",
+  short: "短い順",
+  big: "大きい順",
+  small: "小さい順",
+};
 
 /** X の投稿の番号（投稿の URL・番号の入った保存サイトの URL から。なければ null） */
 const tweetIdIn = (url: string): string | null =>
@@ -1547,7 +1562,7 @@ export function ThumbsApp() {
   }, [loadRevive]);
   /** 🔔 を付ける・外す（動画ファイルだけ。指紋がなければ、ファイルの URL・ファイル名で見分ける） */
   const setWatch = useCallback(
-    async (list: Item[], on: boolean) => {
+    async (list: Item[], on: boolean, target?: "device") => {
       const withPrint = list.filter((i) => i.kind === "video" && rkOf(i));
       if (!withPrint.length) return 0;
       if (on) {
@@ -1555,15 +1570,78 @@ export function ThumbsApp() {
         const keys = new Map(withPrint.map((i) => [i.id, rkOf(i)!]));
         setItems((l) => l.map((i) => (keys.has(i.id) && !i.rk ? { ...i, rk: keys.get(i.id) } : i)));
       }
-      const body = on
-        ? { action: "watch", items: withPrint.map((i) => ({ fp: rkOf(i), title: i.title, thumb: i.thumb, pageUrl: i.pageUrl, duration: i.duration })) }
-        : { action: "unwatch", fps: withPrint.map((i) => rkOf(i)) };
-      await fetch("/api/thumbs/revive", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+      // サーバーは 1 回に 500 件まで受け付けるので、分けて送る
+      for (let at = 0; at < withPrint.length; at += 500) {
+        const part = withPrint.slice(at, at + 500);
+        await postRevive(
+          on
+            ? { action: "watch", items: part.map((i) => ({ fp: rkOf(i), title: i.title, thumb: i.thumb, pageUrl: i.pageUrl, duration: i.duration, target })) }
+            : { action: "unwatch", fps: part.map((i) => rkOf(i)) },
+        );
+      }
       await loadRevive();
       return withPrint.length;
     },
     [loadRevive],
   );
+  /**
+   * 今あるリンクから、サーバーに保存してもらう予約（まとめて残す）。
+   * サーバーが順に保存する（画面を開いている間と、15 分おきの巡回で進む。画面を閉じていても続く）
+   */
+  const reserveSave = useCallback(
+    async (list: Item[]) => {
+      const ok = list.filter((i) => i.kind === "video" && !i.dead && rkOf(i));
+      if (!ok.length) return 0;
+      const keys = new Map(ok.map((i) => [i.id, rkOf(i)!]));
+      setItems((l) => l.map((i) => (keys.has(i.id) && !i.rk ? { ...i, rk: keys.get(i.id) } : i)));
+      let n = 0;
+      for (let at = 0; at < ok.length; at += 500) {
+        const res = await postRevive({
+          action: "reserve",
+          items: ok.slice(at, at + 500).map((i) => ({
+            fp: rkOf(i),
+            src: i.src,
+            pageUrl: i.pageUrl,
+            referer: i.referer,
+            cookie: i.cookie,
+            title: i.title,
+            thumb: i.thumb,
+            duration: i.duration,
+          })),
+        });
+        const data = (res?.ok ? await res.json().catch(() => null) : null) as { reserved?: number } | null;
+        n += data?.reserved ?? 0;
+      }
+      await loadRevive();
+      return n;
+    },
+    [loadRevive],
+  );
+  /** 📱「本体に綺麗に保存したい」の印を付ける・外す（見張りがなければ、印付きで見張りを始める） */
+  const setDevice = useCallback(
+    async (item: Item, on: boolean) => {
+      const key = rkOf(item);
+      if (!key || item.kind !== "video") return;
+      if (!revive.get(key)) {
+        if (on) await setWatch([item], true, "device");
+        return;
+      }
+      await postRevive({ action: "target", fps: [key], target: on ? "device" : null });
+      await loadRevive();
+    },
+    [revive, setWatch, loadRevive],
+  );
+  /** 本体に移し終えた：一時保存（ドライブ・保管場所）を消す */
+  const finishDevice = useCallback(
+    async (fp: string) => {
+      await postRevive({ action: "delete", fps: [fp] });
+      await loadRevive();
+    },
+    [loadRevive],
+  );
+  /** 📱 の印の付いた動画のうち、一時保存できたもの（本体に保存してもらう） */
+  const forDevice = useMemo(() => [...revive.values()].filter((r) => r.target === "device" && r.status === "saved"), [revive]);
+  const [keepOpen, setKeepOpen] = useState(false);
   /** 一覧から消す（保存した動画があるものは、保存した動画も消すか聞く） */
   const removeItems = useCallback(
     async (list: Item[]) => {
@@ -2094,6 +2172,16 @@ export function ThumbsApp() {
               <option value="big">💾 大きい順</option>
               <option value="small">💾 小さい順</option>
             </select>
+            {reviveOn && (
+              <button
+                type="button"
+                onClick={() => setKeepOpen((v) => !v)}
+                className={`h-7 rounded-full px-2.5 text-xs font-bold ${keepOpen ? "bg-emerald-600 text-white" : "bg-neutral-200/70 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"}`}
+                title="今の並び順の上から何本かをサーバーに保存し、残りに 🔔（消えて復活したら保存）を付けます"
+              >
+                📦 まとめて残す
+              </button>
+            )}
             <div className="ml-auto flex items-center gap-1.5 text-xs text-neutral-500" title="一覧の大きさ（スマホは 2 本指のピンチ、パソコンは Ctrl + ホイールでも変えられます）">
               <button
                 type="button"
@@ -2133,6 +2221,19 @@ export function ThumbsApp() {
               </button>
             </div>
           </div>
+        )}
+
+        {reviveOn && forDevice.length > 0 && <DeviceQueue rows={forDevice} onDone={(fp) => void finishDevice(fp)} />}
+        {reviveOn && keepOpen && items.length > 0 && (
+          <KeepPanel
+            items={visible}
+            revive={revive}
+            sortLabel={SORT_LABELS[sort]}
+            driveOn={!!drive?.connected}
+            onReserve={reserveSave}
+            onWatch={(list) => setWatch(list, true)}
+            onClose={() => setKeepOpen(false)}
+          />
         )}
 
         {items.length === 0 && jobs.length === 0 && <EmptyState />}
@@ -2227,6 +2328,8 @@ export function ThumbsApp() {
           revive={revive}
           driveOn={!!drive?.connected}
           onWatch={(item, on) => void setWatch([item], on)}
+          onDevice={(item, on) => void setDevice(item, on)}
+          onDeviceDone={(fp) => void finishDevice(fp)}
           onRemove={(item) => {
             if (!confirm("一覧から消しますか？")) return;
             // 消したら次を表示する。最後の 1 件を消したときは、1 つ前（なければ閉じる）
@@ -2727,14 +2830,23 @@ function Thumb({
       {(item.dead || revive) && (
         <span
           className={`absolute left-1 rounded-md font-bold text-white shadow ${small ? "top-4 px-1 text-[8px]" : "top-7 px-1.5 py-0.5 text-[10px]"} ${
-            revive?.status === "saved" ? "bg-emerald-600/95" : item.dead ? "bg-neutral-700/95" : "bg-amber-500/95"
+            revive?.status === "saved" ? (revive.target === "device" ? "bg-sky-600/95" : "bg-emerald-600/95") : item.dead ? "bg-neutral-700/95" : "bg-amber-500/95"
           }`}
         >
           {revive?.status === "saved"
-            ? small
-              ? "💾"
-              : "💾 保存済み"
-            : [item.dead ? (small ? "⚠" : "⚠ リンク切れ") : "", revive ? (revive.status === "found" || revive.status === "saving" ? "⏳" : "🔔") : ""].filter(Boolean).join(" ")}
+            ? revive.target === "device"
+              ? small
+                ? "📱"
+                : "📱 本体へ"
+              : small
+                ? "💾"
+                : "💾 保存済み"
+            : [
+                item.dead ? (small ? "⚠" : "⚠ リンク切れ") : "",
+                revive ? (revive.status === "found" || revive.status === "saving" ? "⏳" : revive.target === "device" ? "📱" : "🔔") : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
         </span>
       )}
       {item.revivedAt && !item.dead && !small && (
@@ -3061,6 +3173,149 @@ function PushToggle() {
   );
 }
 
+/**
+ * 📦 まとめて残す：今の並び順の上から何本かを、サーバーに保存してもらう（予約）。残りの動画には 🔔 を付ける。
+ * 保存はサーバーが順に行う（画面を開いている間と、15 分おきの巡回で進む）
+ */
+function KeepPanel({
+  items,
+  revive,
+  sortLabel,
+  driveOn,
+  onReserve,
+  onWatch,
+  onClose,
+}: {
+  items: Item[];
+  revive: Map<string, ReviveRow>;
+  sortLabel: string;
+  driveOn: boolean;
+  onReserve: (list: Item[]) => Promise<number>;
+  onWatch: (list: Item[]) => Promise<number>;
+  onClose: () => void;
+}) {
+  const [count, setCount] = useState(20);
+  const [watchRest, setWatchRest] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const statusOf = (i: Item) => revive.get(rkOf(i) ?? "")?.status;
+  const videos = items.filter((i) => i.kind === "video" && rkOf(i));
+  // まだ保存していない・保存待ちでない、リンクの生きている動画から
+  const candidates = videos.filter((i) => !i.dead && !["saved", "found", "saving"].includes(statusOf(i) ?? ""));
+  const top = candidates.slice(0, count);
+  const topIds = new Set(top.map((i) => i.id));
+  const rest = videos.filter((i) => !topIds.has(i.id) && !statusOf(i));
+  const sizes = top.map(sizeOf);
+  const total = sizes.reduce<number>((a, b) => a + (b ?? 0), 0);
+  const unknown = sizes.filter((s) => !s).length;
+  const run = async () => {
+    setBusy(true);
+    setResult(null);
+    const saved = top.length ? await onReserve(top) : 0;
+    const watched = watchRest && rest.length ? await onWatch(rest) : 0;
+    setBusy(false);
+    setResult(`📁 ${saved} 本を保存の予約に入れました${watched ? `・🔔 ${watched} 本を見張ります` : ""}。保存はサーバーが順に進めます（画面を閉じても続きます）`);
+  };
+  return (
+    <div className="mt-2 space-y-2 rounded-xl border border-emerald-300/60 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-950 dark:border-emerald-700/60 dark:bg-emerald-950/30 dark:text-emerald-50">
+      <div className="flex items-center justify-between gap-2">
+        <p className="font-bold">📦 まとめて残す（今の並び順：{sortLabel}・表示中の動画）</p>
+        <button type="button" onClick={onClose} aria-label="閉じる" className="px-1 font-bold opacity-60">
+          ✕
+        </button>
+      </div>
+      <label className="flex flex-wrap items-center gap-1.5">
+        上から
+        <select value={count} onChange={(e) => setCount(Number(e.target.value))} className="rounded-md border border-emerald-300 bg-white px-1.5 py-0.5 text-neutral-900 dark:border-emerald-700 dark:bg-neutral-900 dark:text-neutral-100">
+          {[5, 10, 20, 30, 50, 100].map((n) => (
+            <option key={n} value={n}>
+              {n} 本
+            </option>
+          ))}
+        </select>
+        を {driveOn ? "📁 Google ドライブ" : "サーバーの保管場所"}に保存（元の画質のまま）
+      </label>
+      <p className="opacity-80">
+        対象 {top.length} 本・合計 約 {total ? shortSize(total) : "?"}
+        {unknown ? `（ほかに大きさ不明 ${unknown} 本）` : ""}
+        {candidates.length < count ? `・保存できる動画はこれで全部です` : ""}
+      </p>
+      <label className="flex items-center gap-1.5">
+        <input type="checkbox" checked={watchRest} onChange={(e) => setWatchRest(e.target.checked)} className="accent-emerald-600" />
+        残りの動画 {rest.length} 本に 🔔（消えて、どこかに上げ直されたら保存）を付ける。容量はほとんど使いません
+      </label>
+      <button
+        type="button"
+        disabled={busy || (!top.length && !(watchRest && rest.length))}
+        onClick={() => void run()}
+        className="w-full rounded-full bg-emerald-600 py-2 font-bold text-white disabled:opacity-50"
+      >
+        {busy ? "⏳ 送っています…" : "📦 この内容で残す"}
+      </button>
+      {result && <p className="font-semibold">{result}</p>}
+      <p className="opacity-70">
+        ヒント：並び順を「⬇ 人気順」や「💾 大きい順」にしてから使うと、残す価値の高いものから保存できます。綺麗なまま本体に残したい動画は、開いて「📱 復活したら本体に綺麗に保存したい」を押してください。
+      </p>
+    </div>
+  );
+}
+
+/** 拡大表示の「本体用に一時保存した動画」のお知らせと、移し終えたら一時保存を消すボタン */
+function DeviceDoneBox({ fp, onDone }: { fp: string; onDone: (fp: string) => void }) {
+  return (
+    <div className="space-y-1.5 rounded-xl bg-sky-500/15 p-2.5 text-xs">
+      <p>📱 本体用に一時保存した動画です（元の画質のまま）。「⬇ 保存した動画をダウンロード」で本体に保存してから、一時保存を消してください。</p>
+      <button
+        type="button"
+        onClick={() => {
+          if (confirm("本体に保存できましたか？\n一時保存（ドライブ・サーバーの保存）を消します。")) onDone(fp);
+        }}
+        className="w-full rounded-full bg-sky-500 py-2 font-bold text-black"
+      >
+        ✅ 本体に保存した（一時保存を消す）
+      </button>
+    </div>
+  );
+}
+
+/** 📱 本体に保存してほしい動画（サーバーが一時保存したもの）。本体に保存したら、一時保存を消してもらう */
+function DeviceQueue({ rows, onDone }: { rows: ReviveRow[]; onDone: (fp: string) => void }) {
+  return (
+    <div className="mt-2 space-y-2 rounded-xl border border-sky-300/60 bg-sky-50 px-3 py-2.5 text-xs text-sky-950 dark:border-sky-700/60 dark:bg-sky-950/30 dark:text-sky-50">
+      <p className="font-bold">📱 本体に保存待ち {rows.length} 本（元の画質のまま一時保存してあります）</p>
+      <p className="opacity-75">「⬇ 本体へ」で保存してから「✅ 済」を押すと、一時保存（ドライブなど）を消して容量を空けます。iPhone は「ファイル」アプリに入ります（写真に入れるときは、ファイルアプリで開いて共有 →「ビデオを保存」）</p>
+      <ul className="space-y-1.5">
+        {rows.slice(0, 30).map((r) => (
+          <li key={r.fp} className="flex items-center gap-2">
+            {r.thumb ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={r.thumb} alt="" referrerPolicy="no-referrer" className="h-9 w-14 shrink-0 rounded object-cover" />
+            ) : (
+              <span className="flex h-9 w-14 shrink-0 items-center justify-center rounded bg-sky-200/60 dark:bg-sky-900/60">🎬</span>
+            )}
+            <span className="min-w-0 flex-1 truncate">
+              {r.title || "動画"}
+              {r.size ? <span className="opacity-60">・{shortSize(r.size)}</span> : null}
+            </span>
+            <a href={savedUrl(r.fp, true)} className="shrink-0 rounded-full bg-sky-600 px-2.5 py-1 font-bold text-white">
+              ⬇ 本体へ
+            </a>
+            <button
+              type="button"
+              onClick={() => {
+                if (confirm("本体に保存できましたか？\n一時保存（ドライブ・サーバーの保存）を消します。")) onDone(r.fp);
+              }}
+              className="shrink-0 rounded-full bg-white/80 px-2.5 py-1 font-bold text-sky-900 dark:bg-black/30 dark:text-sky-100"
+            >
+              ✅ 済
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function DrivePanel({ drive, note, onChanged }: { drive: DriveInfo | null; note: string | null; onChanged: () => void }) {
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; steps: { name: string; ok: boolean; ms: number; detail?: string }[] } | "running" | null>(null);
@@ -3162,6 +3417,8 @@ function Viewer({
   revive,
   driveOn,
   onWatch,
+  onDevice,
+  onDeviceDone,
   onRemove,
 }: {
   items: Item[];
@@ -3177,6 +3434,10 @@ function Viewer({
   /** Google ドライブがつながっているか（つながっていれば「ドライブに保存」を出す） */
   driveOn: boolean;
   onWatch: (item: Item, on: boolean) => void;
+  /** 📱「本体に綺麗に保存したい」の印を付ける・外す */
+  onDevice: (item: Item, on: boolean) => void;
+  /** 本体に移し終えた（一時保存を消す） */
+  onDeviceDone: (fp: string) => void;
   /** 一覧から消す（手動） */
   onRemove: (item: Item) => void;
 }) {
@@ -3467,6 +3728,16 @@ function Viewer({
                   : "🔔 消えても、復活したら保存する"}
           </button>
         )}
+        {reviveOn && item.kind === "video" && !saved && key && row?.status !== "found" && row?.status !== "saving" && (
+          <button
+            type="button"
+            onClick={() => onDevice(item, row?.target !== "device")}
+            className={`w-full rounded-full py-2 text-xs font-bold ${row?.target === "device" ? "bg-sky-500 text-black" : "bg-white/10"}`}
+            title="同じ動画が上がったら、サーバーが元の画質のまま一時保存して通知します。本体に保存したら、一時保存は消せます"
+          >
+            {row?.target === "device" ? "📱 復活したら本体に綺麗に保存：オン（タップで外す）" : "📱 復活したら本体に綺麗に保存したい"}
+          </button>
+        )}
         {(saved || item.dead) && (
           <div className="flex gap-2">
             {saved && (
@@ -3489,6 +3760,7 @@ function Viewer({
             </button>
           </div>
         )}
+        {saved && row?.target === "device" && <DeviceDoneBox fp={saved} onDone={onDeviceDone} />}
         {driveSave?.state === "done" && driveSave.id && (
           <p className="text-xs text-emerald-300">
             ✅ Google ドライブの「サムネ収集（復活保存）」フォルダに保存しました ・{" "}
