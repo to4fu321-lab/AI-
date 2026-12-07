@@ -312,9 +312,11 @@ function paced<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** 1 つのフォルダ（中のフォルダも合わせて）から読むファイルの数の上限 */
-const MAX_FOLDER_FILES = 3000;
+const MAX_FOLDER_FILES = 10000;
 /** 1 つのフォルダで、続きのページを聞く回数の上限 */
-const MAX_FOLDER_PAGES = 40;
+const MAX_FOLDER_PAGES = 100;
+/** 1 つのフォルダを聞き続けてよい時間（サーバーの 1 回の持ち時間 5 分を超えないように） */
+const MAX_FOLDER_MS = 200 * 1000;
 
 /**
  * 返事に続きのページがあるか。Gofile はファイルの多いフォルダを何ページかに分けて返す。
@@ -412,6 +414,9 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
   const files: GofileFile[] = [];
   /** フォルダごとの、これまでに受け取った中身の数（続きのページがあるかを決めるため） */
   const seenIn = new Map<string, number>();
+  const startedAt = Date.now();
+  /** 時間切れで、続きのページを聞き残した（全部そろっていないので覚えない） */
+  let cutByTime = false;
   const visit = async (folder: string, level: number, retried = false, pageNo = 1): Promise<void> => {
     if (stop || level > 2 || files.length >= MAX_FOLDER_FILES || signal.aborted || Date.now() < blockedUntil) return;
     const answer = await paced(() => page.evaluate(ASK, folder, token!, password ?? null, pageNo)).catch(
@@ -473,6 +478,11 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
     // 続きのページ（ファイルの多いフォルダ）
     // 何も返ってこなかった・新しいファイルがなかった（同じページが返ってきた）ときは、そこで止める
     if (got > 0 && (pageNo === 1 || fresh.length > 0 || found.nested.length > 0) && pageNo < MAX_FOLDER_PAGES && files.length < MAX_FOLDER_FILES && hasNextPage(answer.json, pageNo, got, seen)) {
+      if (Date.now() - startedAt > MAX_FOLDER_MS) {
+        cutByTime = true;
+        notes.push(`${folder}：時間切れで ${pageNo + 1} ページ目から先は読めませんでした`);
+        return;
+      }
       if (pageNo === 1) notes.push(`${folder}：続きのページあり（1 ページ目 ${got} 件）`);
       await visit(folder, level, false, pageNo + 1);
     }
@@ -494,7 +504,7 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
   }
   await clearBlockCount();
   // 中のフォルダの途中で止められたときは、全部そろっていないので覚えない
-  if (!firstError) await remember(id, files);
+  if (!firstError && !cutByTime) await remember(id, files);
   thumbsLog(`gofile ${id} files=${files.length} ${notes.join(" ／ ").slice(0, 300)}`);
   return { files };
 }
