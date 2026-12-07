@@ -1,6 +1,6 @@
 import { guardApi } from "@/lib/access/locks";
 import { dbConfigured } from "@/lib/thumbs/db";
-import { isPrint, listRevive, reviveConfigured, saveFound, unwatchPrints, watchPrints } from "@/lib/thumbs/revive";
+import { isPrint, listRevive, reservePrints, reviveConfigured, saveFound, setTarget, unwatchPrints, watchPrints } from "@/lib/thumbs/revive";
 
 /**
  * 「復活したら保存」の窓口。
@@ -9,6 +9,8 @@ import { isPrint, listRevive, reviveConfigured, saveFound, unwatchPrints, watchP
  *       { action: "unwatch", fps: [...] } 見張りをやめる（保存済みは残す）
  *       { action: "delete", fps: [...] } 保存した動画ごと消す
  *       { action: "save" } 見つけた動画を、今すぐ保存する（巡回を待たずに）
+ *       { action: "reserve", items: [{ fp, src, pageUrl, referer, cookie, title, thumb, target }] } 今あるリンクから保存する予約（まとめて残す）
+ *       { action: "target", fps: [...], target: "device" | null } 本体に保存したい印を付ける・外す
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -32,7 +34,7 @@ export async function POST(request: Request) {
   if (!dbConfigured() || !reviveConfigured()) {
     return Response.json({ error: "保存先（データベース・Blob）が設定されていません" }, { status: 400 });
   }
-  let body: { action?: unknown; items?: unknown; fps?: unknown };
+  let body: { action?: unknown; items?: unknown; fps?: unknown; target?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -40,6 +42,8 @@ export async function POST(request: Request) {
   }
   const str = (v: unknown, max: number) => (typeof v === "string" && v.length <= max ? v : undefined);
   const fps = Array.isArray(body.fps) ? body.fps.filter(isPrint) : [];
+  const targetOf = (v: unknown) => (v === "device" ? ("device" as const) : undefined);
+  const url = (v: unknown) => (str(v, 4000)?.match(/^https?:\/\//) ? str(v, 4000) : undefined);
   try {
     if (body.action === "watch") {
       const items = (Array.isArray(body.items) ? body.items : [])
@@ -50,10 +54,29 @@ export async function POST(request: Request) {
           thumb: str(x.thumb, 2000)?.match(/^https?:\/\//) ? str(x.thumb, 2000) : undefined,
           pageUrl: str(x.pageUrl, 2000)?.match(/^https?:\/\//) ? str(x.pageUrl, 2000) : undefined,
           duration: typeof x.duration === "number" ? x.duration : undefined,
+          target: targetOf(x.target),
         }))
         .filter((x) => isPrint(x.fp));
       return Response.json({ watched: await watchPrints(items) });
     }
+    if (body.action === "reserve") {
+      const items = (Array.isArray(body.items) ? body.items : [])
+        .filter((x): x is Record<string, unknown> => !!x && typeof x === "object")
+        .map((x) => ({
+          fp: str(x.fp, 60) ?? "",
+          src: url(x.src) ?? "",
+          pageUrl: url(x.pageUrl),
+          referer: url(x.referer),
+          cookie: str(x.cookie, 4000),
+          title: typeof x.title === "string" ? x.title.slice(0, 300) : undefined,
+          thumb: str(x.thumb, 2000)?.match(/^https?:\/\//) ? str(x.thumb, 2000) : undefined,
+          duration: typeof x.duration === "number" ? x.duration : undefined,
+          target: targetOf(x.target),
+        }))
+        .filter((x) => isPrint(x.fp) && x.src);
+      return Response.json({ reserved: await reservePrints(items) });
+    }
+    if (body.action === "target") return Response.json({ changed: await setTarget(fps, targetOf(body.target) ?? null) });
     if (body.action === "unwatch") return Response.json({ removed: await unwatchPrints(fps, false) });
     if (body.action === "delete") return Response.json({ removed: await unwatchPrints(fps, true) });
     if (body.action === "save") return Response.json(await saveFound((maxDuration - 20) * 1000));

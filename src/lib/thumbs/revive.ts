@@ -1,6 +1,7 @@
 import "server-only";
 import { del, get, put } from "@vercel/blob";
 import { db } from "./db";
+import { pushAll } from "./push";
 import { deleteFromDrive, driveConfigured, driveTarget, readFromDrive, uploadToDrive } from "./drive";
 import { CookieJar, safeFetch, thumbsLog } from "./safeFetch";
 import { isReviveKey, nameKey, urlKey } from "./reviveKey";
@@ -43,7 +44,11 @@ export interface ReviveRow {
   foundAt: number | null;
   /** Google ドライブに保存したときの、ドライブのファイルの番号 */
   driveId: string | null;
+  /** device：本体に保存したい印（保存したら知らせる。ドライブは本体に移すまでの一時置き場） */
+  target: "device" | null;
 }
+
+export type ReviveTarget = "device" | null;
 
 /** 見張りの鍵として正しい形か（指紋 "大きさ:要約"・URL の鍵 "u:…"・名前の鍵 "n:…"） */
 export const isPrint = isReviveKey;
@@ -82,8 +87,9 @@ export async function listRevive(): Promise<ReviveRow[]> {
     saved_at: string | null;
     found_at: string | null;
     blob_path: string | null;
+    target: string | null;
   }>(
-    `select fp, status, title, thumb, size, note, blob_path,
+    `select fp, status, title, thumb, size, note, blob_path, target,
             extract(epoch from saved_at) * 1000 as saved_at, extract(epoch from found_at) * 1000 as found_at
      from thumbs_revive order by updated_at desc limit 5000`,
   );
@@ -97,11 +103,14 @@ export async function listRevive(): Promise<ReviveRow[]> {
     savedAt: x.saved_at === null ? null : Math.round(Number(x.saved_at)),
     foundAt: x.found_at === null ? null : Math.round(Number(x.found_at)),
     driveId: x.blob_path?.startsWith("drive:") ? x.blob_path.slice(6) : null,
+    target: x.target === "device" ? "device" : null,
   }));
 }
 
 /** 見張りを始める（保存済みのものは、そのまま） */
-export async function watchPrints(list: { fp: string; title?: string; thumb?: string; pageUrl?: string; duration?: number }[]): Promise<number> {
+export async function watchPrints(
+  list: { fp: string; title?: string; thumb?: string; pageUrl?: string; duration?: number; target?: ReviveTarget }[],
+): Promise<number> {
   const pool = await db();
   if (!pool) return 0;
   let n = 0;
@@ -109,20 +118,71 @@ export async function watchPrints(list: { fp: string; title?: string; thumb?: st
     if (!isPrint(w.fp)) continue;
     const duration = typeof w.duration === "number" && Number.isFinite(w.duration) && w.duration > 0 ? w.duration : null;
     await pool.query(
-      `insert into thumbs_revive (fp, title, thumb, page_url, name_key, duration) values ($1, $2, $3, $4, $5, $6)
+      `insert into thumbs_revive (fp, title, thumb, page_url, name_key, duration, target) values ($1, $2, $3, $4, $5, $6, $7)
        on conflict (fp) do update set
          status = case when thumbs_revive.status in ('saved', 'found', 'saving') then thumbs_revive.status else 'watch' end,
+         target = coalesce(excluded.target, thumbs_revive.target),
          title = coalesce(thumbs_revive.title, excluded.title),
          thumb = coalesce(thumbs_revive.thumb, excluded.thumb),
          page_url = coalesce(thumbs_revive.page_url, excluded.page_url),
          name_key = coalesce(thumbs_revive.name_key, excluded.name_key),
          duration = coalesce(thumbs_revive.duration, excluded.duration),
          updated_at = now()`,
-      [w.fp, w.title?.slice(0, 300) ?? null, w.thumb?.slice(0, 2000) ?? null, w.pageUrl?.slice(0, 2000) ?? null, nameKey(w.title), duration],
+      [w.fp, w.title?.slice(0, 300) ?? null, w.thumb?.slice(0, 2000) ?? null, w.pageUrl?.slice(0, 2000) ?? null, nameKey(w.title), duration, w.target ?? null],
     );
     n++;
   }
   return n;
+}
+
+/**
+ * 今あるリンクから、すぐ保存する予約（画面の「まとめて残す」）。
+ * 「見つけた」の状態で入れるので、巡回（15 分おき）か画面を開いたときに、サーバーが順に保存する（画面を閉じていても進む）
+ */
+export async function reservePrints(
+  list: { fp: string; src: string; pageUrl?: string; referer?: string; cookie?: string; title?: string; thumb?: string; duration?: number; target?: ReviveTarget }[],
+): Promise<number> {
+  const pool = await db();
+  if (!pool) return 0;
+  let n = 0;
+  for (const w of list.slice(0, 500)) {
+    if (!isPrint(w.fp) || !/^https?:\/\//.test(w.src)) continue;
+    const duration = typeof w.duration === "number" && Number.isFinite(w.duration) && w.duration > 0 ? w.duration : null;
+    const r = await pool.query(
+      `insert into thumbs_revive (fp, status, title, thumb, page_url, name_key, duration, target, found_src, found_page, found_referer, found_cookie, found_at)
+       values ($1, 'found', $2, $3, $4, $5, $6, $7, $8, $4, $9, $10, now())
+       on conflict (fp) do update set
+         status = 'found', found_src = excluded.found_src, found_page = excluded.found_page, found_referer = excluded.found_referer,
+         found_cookie = excluded.found_cookie, found_at = now(), note = null, tries = 0, updated_at = now(),
+         target = coalesce(excluded.target, thumbs_revive.target),
+         title = coalesce(thumbs_revive.title, excluded.title), thumb = coalesce(thumbs_revive.thumb, excluded.thumb)
+       where thumbs_revive.status not in ('saved', 'saving')`,
+      [
+        w.fp,
+        w.title?.slice(0, 300) ?? null,
+        w.thumb?.slice(0, 2000) ?? null,
+        w.pageUrl?.slice(0, 2000) ?? null,
+        nameKey(w.title),
+        duration,
+        w.target ?? null,
+        w.src.slice(0, 4000),
+        (w.referer ?? w.pageUrl)?.slice(0, 2000) ?? null,
+        w.cookie?.slice(0, 4000) ?? null,
+      ],
+    );
+    n += r.rowCount ?? 0;
+  }
+  return n;
+}
+
+/** 本体に保存したい印を付ける・外す（見張りがなければ何もしない） */
+export async function setTarget(fps: string[], target: ReviveTarget): Promise<number> {
+  const pool = await db();
+  if (!pool) return 0;
+  const ok = fps.filter(isPrint).slice(0, 500);
+  if (!ok.length) return 0;
+  const r = await pool.query("update thumbs_revive set target = $2, updated_at = now() where fp = any($1)", [ok, target]);
+  return r.rowCount ?? 0;
 }
 
 /** 見張りをやめる。保存済みの動画も消すときは withFile */
@@ -212,6 +272,8 @@ export async function saveFound(budgetMs: number): Promise<{ saved: number; fail
   await pool.query(`update thumbs_revive set status = 'found' where status = 'saving' and updated_at < now() - make_interval(secs => $1)`, [STUCK_MS / 1000]);
   let saved = 0;
   let failed = 0;
+  /** 本体に保存したい印の付いたもので、この回に保存できたもの（題名。まとめて知らせる） */
+  const forDevice: string[] = [];
   /** この回に試したもの（失敗したものは、この回ではもう試さない。次の回でやり直す） */
   const tried: string[] = [];
   for (;;) {
@@ -219,10 +281,10 @@ export async function saveFound(budgetMs: number): Promise<{ saved: number; fail
     if (left < 20000) break;
     // 1 件ずつ取る（同時に動いている巡回と取り合わないよう、取ったら保存中にする）
     const row = (
-      await pool.query<{ fp: string; found_src: string; found_referer: string | null; found_cookie: string | null; title: string | null; tries: number }>(
+      await pool.query<{ fp: string; found_src: string; found_referer: string | null; found_cookie: string | null; title: string | null; tries: number; target: string | null }>(
         `update thumbs_revive set status = 'saving', updated_at = now(), tries = tries + 1
          where fp = (select fp from thumbs_revive where status = 'found' and not (fp = any($1)) order by found_at asc limit 1 for update skip locked)
-         returning fp, found_src, found_referer, found_cookie, title, tries`,
+         returning fp, found_src, found_referer, found_cookie, title, tries, target`,
         [tried],
       )
     ).rows[0];
@@ -235,6 +297,7 @@ export async function saveFound(budgetMs: number): Promise<{ saved: number; fail
         [row.fp, result.path, result.size, result.type],
       );
       saved++;
+      if (row.target === "device") forDevice.push(row.title || "動画");
       thumbsLog(`revive saved ${row.fp} ${result.size} bytes ${result.type}`);
     } catch (err) {
       const note = err instanceof Error ? err.message.slice(0, 200) : String(err);
@@ -243,6 +306,14 @@ export async function saveFound(budgetMs: number): Promise<{ saved: number; fail
       failed++;
       thumbsLog(`revive failed ${row.fp} ${note}`);
     }
+  }
+  // 本体に保存したい動画がそろったら知らせる（リンクがまた切れる前に、本体へ移してもらう）
+  if (forDevice.length) {
+    await pushAll({
+      title: `📱 本体用の動画 ${forDevice.length} 本を一時保存しました`,
+      body: `アプリを開いて「本体に保存」してください：${forDevice.join("・")}`.slice(0, 180),
+      tag: "thumbs-device",
+    }).catch(() => 0);
   }
   return { saved, failed };
 }
