@@ -183,6 +183,8 @@ async function cached(code: string): Promise<GofileResult | null> {
   const row = r?.rows[0];
   if (!row || Number(row.age) > (row.error ? CACHE_GONE_MS : CACHE_OK_MS)) return null;
   if (!row.error && Number(row.at_ms) < CACHE_SINCE) return null;
+  // 前の版は 1 フォルダ 300 個で打ち切っていた。ちょうど 300 個の覚えは途中までなので使わない（聞き直して全部読む）
+  if (!row.error && Array.isArray(row.files) && row.files.length === 300) return null;
   // 「パスワード付き」で読めなかった覚え：画面がパスワードの入力欄を出せるように印を付ける（前の版で覚えた古い文も、今の文に直す）
   if (row.error && /パスワード/.test(row.error)) return { files: [], error: describe("error-passwordRequired"), locked: "need" };
   return row.error ? { files: [], error: row.error } : { files: row.files };
@@ -244,12 +246,12 @@ interface Answer {
 }
 
 /** ページの中で実行する：Gofile 自身のスクリプトに合言葉を作らせて、フォルダの中身を聞く */
-const ASK = async (folder: string, token: string, password: string | null): Promise<Answer> => {
+const ASK = async (folder: string, token: string, password: string | null, pageNo: number): Promise<Answer> => {
   try {
     const generate = (globalThis as unknown as { generateWT?: (t: string) => Promise<string> | string }).generateWT;
     if (typeof generate !== "function") return { http: 0, status: "error-noGenerator", json: null };
     const wt = await generate(token);
-    const query = new URLSearchParams({ page: "1", pageSize: "1000", sortField: "name", sortDirection: "1" });
+    const query = new URLSearchParams({ page: String(pageNo), pageSize: "1000", sortField: "name", sortDirection: "1" });
     // パスワード付きのフォルダ：パスワードの SHA-256（16 進）を password に付ける（Gofile のサイトと同じ渡し方）
     if (password) query.set("password", password);
     const res = await fetch(`https://api.gofile.io/contents/${encodeURIComponent(folder)}?${query}`, {
@@ -309,7 +311,29 @@ function paced<T>(run: () => Promise<T>): Promise<T> {
   return job;
 }
 
-/** フォルダの中身を聞く（中のフォルダも 2 段まで。ファイルは 300 個まで） */
+/** 1 つのフォルダ（中のフォルダも合わせて）から読むファイルの数の上限 */
+const MAX_FOLDER_FILES = 3000;
+/** 1 つのフォルダで、続きのページを聞く回数の上限 */
+const MAX_FOLDER_PAGES = 40;
+
+/**
+ * 返事に続きのページがあるか。Gofile はファイルの多いフォルダを何ページかに分けて返す。
+ * 項目名が確かめられないので、ありそうな印をいくつか見る（どれもなければ、1 ページ分ちょうど返ってきたら続きがあるとみなす）
+ */
+function hasNextPage(json: Record<string, unknown>, pageNo: number, got: number, seen: number): boolean {
+  const data = (json.data ?? {}) as Record<string, unknown>;
+  const meta = ((json.metadata ?? data.metadata ?? {}) as Record<string, unknown>) || {};
+  if (meta.hasNextPage === true) return true;
+  if (meta.hasNextPage === false) return false;
+  const pages = Number(meta.totalPages ?? meta.pageCount);
+  if (Number.isFinite(pages) && pages > 0) return pageNo < pages;
+  const total = Number(meta.totalCount ?? data.childrenCount ?? (Array.isArray(data.childrenIds) ? data.childrenIds.length : NaN));
+  if (Number.isFinite(total) && total > 0) return seen < total;
+  const size = Number(meta.pageSize);
+  return got > 0 && got >= (Number.isFinite(size) && size > 0 ? size : 1000);
+}
+
+/** フォルダの中身を聞く（中のフォルダも 2 段まで。ファイルは MAX_FOLDER_FILES 個まで。ページに分かれていれば続きも聞く） */
 /**
  * password：パスワード付きのフォルダのパスワードの SHA-256（16 進）。画面で計算して送ってくる（パスワードそのものはサーバーに送らない）
  */
@@ -386,12 +410,14 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
   let stop = false;
 
   const files: GofileFile[] = [];
-  const visit = async (folder: string, level: number, retried = false): Promise<void> => {
-    if (stop || level > 2 || files.length >= 300 || signal.aborted || Date.now() < blockedUntil) return;
-    const answer = await paced(() => page.evaluate(ASK, folder, token!, password ?? null)).catch(
+  /** フォルダごとの、これまでに受け取った中身の数（続きのページがあるかを決めるため） */
+  const seenIn = new Map<string, number>();
+  const visit = async (folder: string, level: number, retried = false, pageNo = 1): Promise<void> => {
+    if (stop || level > 2 || files.length >= MAX_FOLDER_FILES || signal.aborted || Date.now() < blockedUntil) return;
+    const answer = await paced(() => page.evaluate(ASK, folder, token!, password ?? null, pageNo)).catch(
       (err): Answer => ({ http: 0, status: "error-browser", json: null, why: err instanceof Error ? err.message.slice(0, 100) : String(err) }),
     );
-    notes.push(`${folder}：HTTP ${answer.http}・${answer.status}${answer.why ? `（${answer.why}）` : ""}`);
+    notes.push(`${folder}${pageNo > 1 ? `（${pageNo} ページ目）` : ""}：HTTP ${answer.http}・${answer.status}${answer.why ? `（${answer.why}）` : ""}`);
     if (answer.status !== "ok" || !answer.json) {
       // 聞きすぎ・接続元を止められた。続けて聞くと長引くので、10 分は聞かない
       if (answer.http === 429 || answer.status === "error-rateLimit") {
@@ -408,14 +434,14 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
             notes.push(`トークン（…${fixed.slice(-4)}）が断られたので、次のトークン（…${next.slice(-4)}）に切り替え`);
             fixed = next;
             token = next;
-            return visit(folder, level, retried);
+            return visit(folder, level, retried, pageNo);
           }
           notes.push(`トークン（…${fixed.slice(-4)}）が断られたので、ゲストに切り替え`);
           fixed = undefined;
           const g = await guestToken();
           if (g && !retried) {
             token = g;
-            return visit(folder, level, true);
+            return visit(folder, level, true, pageNo);
           }
         } else {
           // ゲストの合言葉が使えなくなっていた：次は作り直す
@@ -435,8 +461,21 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
       return;
     }
     const found = parseContents(answer.json, id, `gofile.io|accountToken=${token}`);
-    files.push(...found.files.slice(0, 300 - files.length));
+    // 同じファイルを 2 回入れない（ページの指定が効かず、同じページが返ってきたときのため）
+    const have = new Set(files.map((f) => f.src));
+    const fresh = found.files.filter((f) => !have.has(f.src));
+    files.push(...fresh.slice(0, MAX_FOLDER_FILES - files.length));
+    const children = (data.children ?? data.contents ?? {}) as Record<string, unknown>;
+    const got = data.type === "file" ? 0 : Object.keys(children).length;
+    const seen = (seenIn.get(folder) ?? 0) + got;
+    seenIn.set(folder, seen);
     for (const n of found.nested) await visit(n, level + 1);
+    // 続きのページ（ファイルの多いフォルダ）
+    // 何も返ってこなかった・新しいファイルがなかった（同じページが返ってきた）ときは、そこで止める
+    if (got > 0 && (pageNo === 1 || fresh.length > 0 || found.nested.length > 0) && pageNo < MAX_FOLDER_PAGES && files.length < MAX_FOLDER_FILES && hasNextPage(answer.json, pageNo, got, seen)) {
+      if (pageNo === 1) notes.push(`${folder}：続きのページあり（1 ページ目 ${got} 件）`);
+      await visit(folder, level, false, pageNo + 1);
+    }
   };
   try {
     await visit(id, 0);
