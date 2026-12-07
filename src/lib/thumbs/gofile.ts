@@ -41,6 +41,8 @@ export interface GofileFile {
   downloads?: number;
   /** Gofile に上がった時刻（ミリ秒。返事に入っていれば） */
   uploadedAt?: number;
+  /** ファイルの大きさ（バイト。返事に入っていれば） */
+  size?: number;
 }
 
 /**
@@ -108,6 +110,7 @@ function parseContents(json: Record<string, unknown>, rootId: string, cookie: st
       pageUrl: `https://gofile.io/d/${rootId}`,
       downloads: countOf(c),
       uploadedAt: timeOf(c.createTime),
+      ...(typeof c.size === "number" && c.size > 0 ? { size: c.size } : {}),
     });
   }
   return { files, nested };
@@ -178,6 +181,10 @@ const CACHE_OK_MS = 3 * 24 * 60 * 60 * 1000;
 const CACHE_GONE_MS = 24 * 60 * 60 * 1000;
 /** これより前の覚えには、ダウンロード回数・上がった時刻が入っていないので使わない（聞き直す） */
 const CACHE_SINCE = Date.parse("2026-12-07T00:00:00Z");
+/** これより前の覚えで、ファイルの大きさが 1 つも入っていないものは使わない（聞き直して大きさをもらう） */
+const SIZE_SINCE = Date.parse("2026-12-08T00:00:00Z");
+/** ファイルの大きさが 1 つも入っていない（大きさで並べ替えられるようにする前の覚え） */
+const noSize = (files: GofileFile[]) => files.length > 0 && !files.some((f) => f.size !== undefined);
 
 async function cached(code: string): Promise<GofileResult | null> {
   const pool = await db().catch(() => null);
@@ -192,6 +199,7 @@ async function cached(code: string): Promise<GofileResult | null> {
   if (!row.error && Number(row.at_ms) < CACHE_SINCE) return null;
   // 前の版は 1 フォルダ 300 個で打ち切っていた。ちょうど 300 個の覚えは途中までなので使わない（聞き直して全部読む）
   if (!row.error && Array.isArray(row.files) && row.files.length === 300) return null;
+  if (!row.error && Array.isArray(row.files) && Number(row.at_ms) < SIZE_SINCE && noSize(row.files)) return null;
   // 「パスワード付き」で読めなかった覚え：画面がパスワードの入力欄を出せるように印を付ける（前の版で覚えた古い文も、今の文に直す）
   if (row.error && /パスワード/.test(row.error)) return { files: [], error: describe("error-passwordRequired"), locked: "need" };
   return row.error ? { files: [], error: row.error } : { files: row.files };
@@ -211,6 +219,8 @@ async function partialOf(code: string): Promise<{ files: GofileFile[]; nextPage:
     .catch(() => null);
   const row = r?.rows[0];
   if (!row?.error?.startsWith(PARTIAL) || Number(row.age) > PARTIAL_MS || !Array.isArray(row.files)) return null;
+  // 大きさの入っていない読みかけ（前の版）は、最初から読み直す（大きさのないものが混ざらないように）
+  if (Date.now() < SIZE_SINCE && noSize(row.files)) return null;
   const [nextPage, seen] = row.error.slice(PARTIAL.length).split(":").map(Number);
   if (!(nextPage > 1)) return null;
   return { files: row.files, nextPage, seen: Number.isFinite(seen) ? seen : 0 };

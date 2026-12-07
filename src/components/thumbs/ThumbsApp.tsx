@@ -118,8 +118,12 @@ interface Job {
 }
 
 type Filter = "all" | "image" | "video" | "new" | "dead";
-/** 一覧の並び順（found：見つけた順 / popular：置き場のダウンロード回数が多い順 / uploaded：置き場に上がったのが新しい順） */
-type Sort = "found" | "popular" | "uploaded";
+/**
+ * 一覧の並び順（found：見つけた順 / popular：置き場のダウンロード回数が多い順 / uploaded：置き場に上がったのが新しい順 /
+ * long・short：動画の長さ / big・small：ファイルの大きさ）
+ */
+type Sort = "found" | "popular" | "uploaded" | "long" | "short" | "big" | "small";
+const SORTS: Sort[] = ["found", "popular", "uploaded", "long", "short", "big", "small"];
 
 /** X の投稿の番号（投稿の URL・番号の入った保存サイトの URL から。なければ null） */
 const tweetIdIn = (url: string): string | null =>
@@ -346,7 +350,38 @@ async function explainPlayback(item: Item, res: Response, code?: number): Promis
 function compareBy(sort: Sort): ((a: Item, b: Item) => number) | undefined {
   if (sort === "popular") return (a, b) => (b.downloads ?? -1) - (a.downloads ?? -1);
   if (sort === "uploaded") return (a, b) => (b.uploadedAt ?? 0) - (a.uploadedAt ?? 0);
+  if (sort === "long" || sort === "short" || sort === "big" || sort === "small") {
+    const value = sort === "long" || sort === "short" ? durationOf : sizeOf;
+    const dir = sort === "long" || sort === "big" ? -1 : 1;
+    // わからないものは、どちらの向きでも後ろへ
+    return (a, b) => {
+      const x = value(a);
+      const y = value(b);
+      if (x === undefined || y === undefined) return x === undefined ? (y === undefined ? 0 : 1) : -1;
+      return dir * (x - y);
+    };
+  }
   return undefined;
+}
+
+/** 動画の長さ（秒）。サーバーが調べたもの、なければ画面で調べたもの */
+function durationOf(item: Item): number | undefined {
+  if (item.kind === "image") return undefined;
+  return item.duration || peekVideoDuration(item.src) || undefined;
+}
+
+/** ファイルの大きさ（バイト）。置き場が教えてくれたもの、なければサーバーが確かめたときの指紋（「大きさ:要約」）から */
+function sizeOf(item: Item): number | undefined {
+  if (item.size) return item.size;
+  const n = item.fp ? Number(/^(\d+):/.exec(item.fp)?.[1]) : NaN;
+  return n > 0 ? n : undefined;
+}
+
+/** 大きさを短く（1234567 → 1.2MB） */
+function shortSize(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)}GB`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e8 ? 0 : 1)}MB`;
+  return `${Math.max(1, Math.round(n / 1e3))}KB`;
 }
 
 /** 回数を短く（1234 → 1.2千、56789 → 5.7万） */
@@ -623,7 +658,7 @@ export function ThumbsApp() {
       const view = JSON.parse(localStorage.getItem(VIEW_KEY) ?? "null");
       if (typeof view?.tile === "number") setTile(Math.min(TILE_SIZES.length - 1, Math.max(0, Math.round(view.tile))));
       if (view?.shape === "wide" || view?.shape === "square") setShape(view.shape);
-      if (view?.sort === "popular" || view?.sort === "uploaded") setSort(view.sort);
+      if (SORTS.includes(view?.sort)) setSort(view.sort);
       const off = JSON.parse(localStorage.getItem(HUNT_OFF_KEY) ?? "[]");
       if (Array.isArray(off)) setHuntOff(off.filter((x): x is string => typeof x === "string").slice(0, 30));
       const fold = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "null");
@@ -866,13 +901,24 @@ export function ThumbsApp() {
                     const ids = new Set(list.map((i) => i.id));
                     const fresh: Item[] = [];
                     // もう一覧にあるものでも、置き場の回数が届いたら新しい数に直す（並べ替えに使うため）
-                    const counted = new Map(incoming.filter((i) => i.downloads !== undefined || i.uploadedAt).map((i) => [i.id, i]));
+                    const counted = new Map(incoming.filter((i) => i.downloads !== undefined || i.uploadedAt || i.size).map((i) => [i.id, i]));
                     let recount = false;
                     for (let n = 0; counted.size && n < list.length; n++) {
                       const c = counted.get(list[n].id);
-                      if (!c || (c.downloads === list[n].downloads && (c.uploadedAt ?? list[n].uploadedAt) === list[n].uploadedAt)) continue;
+                      if (
+                        !c ||
+                        (c.downloads === list[n].downloads &&
+                          (c.uploadedAt ?? list[n].uploadedAt) === list[n].uploadedAt &&
+                          (c.size ?? list[n].size) === list[n].size)
+                      )
+                        continue;
                       recount = true;
-                      list[n] = { ...list[n], downloads: c.downloads ?? list[n].downloads, uploadedAt: c.uploadedAt ?? list[n].uploadedAt };
+                      list[n] = {
+                        ...list[n],
+                        downloads: c.downloads ?? list[n].downloads,
+                        uploadedAt: c.uploadedAt ?? list[n].uploadedAt,
+                        size: c.size ?? list[n].size,
+                      };
                     }
                     for (const i of incoming) {
                       if (ids.has(i.id) || known.has(i) || isItemExcluded(i, excludesRef.current)) continue;
@@ -2037,12 +2083,16 @@ export function ThumbsApp() {
               value={sort}
               onChange={(e) => setSort(e.target.value as Sort)}
               aria-label="並び順"
-              title="並び順（ダウンロード回数・上がった日は、Gofile が教えてくれたものだけ。わからないものは後ろに並びます）"
+              title="並び順（ダウンロード回数・上がった日は Gofile が教えてくれたものだけ。長さは調べ終わったものだけ。わからないものは後ろに並びます）"
               className="h-7 rounded-full bg-neutral-200/70 px-2.5 text-xs font-bold text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
             >
               <option value="found">↕ 見つけた順</option>
               <option value="popular">⬇ 人気順</option>
               <option value="uploaded">🕒 上がった日順</option>
+              <option value="long">⏱ 長い順</option>
+              <option value="short">⏱ 短い順</option>
+              <option value="big">💾 大きい順</option>
+              <option value="small">💾 小さい順</option>
             </select>
             <div className="ml-auto flex items-center gap-1.5 text-xs text-neutral-500" title="一覧の大きさ（スマホは 2 本指のピンチ、パソコンは Ctrl + ホイールでも変えられます）">
               <button
@@ -2622,6 +2672,7 @@ function Thumb({
   }, [needCapture, visible, item.src, proxied]);
 
   const duration = item.duration ?? (item.kind === "video" ? (peekVideoDuration(item.src) ?? undefined) : undefined);
+  const size = item.kind === "image" ? undefined : sizeOf(item);
 
   const onError = () => {
     if (attempt === 0) setAttempt(1);
@@ -2703,7 +2754,7 @@ function Thumb({
       >
         {small ? (video ? "🎬" : "🖼") : video ? "🎬 動画" : "🖼 画像"}
       </span>
-      {((item.format && !small) || item.downloads !== undefined) && (
+      {((item.format && !small) || item.downloads !== undefined || (size && !small)) && (
         <span className="absolute bottom-1 left-1 flex max-w-[65%] items-center gap-0.5">
           {item.format && !small && <span className="min-w-0 truncate rounded bg-black/60 px-1 py-0.5 text-[9px] font-semibold text-white">{item.format}</span>}
           {item.downloads !== undefined && (
@@ -2714,6 +2765,14 @@ function Thumb({
               ⬇{shortCount(item.downloads)}
             </span>
           )}
+          {size && !small ? (
+            <span
+              title={`ファイルの大きさ ${size.toLocaleString("ja-JP")} バイト`}
+              className="shrink-0 rounded bg-black/70 px-1 py-0.5 text-[9px] font-bold tabular-nums text-white"
+            >
+              {shortSize(size)}
+            </span>
+          ) : null}
         </span>
       )}
       {duration ? (
@@ -3327,6 +3386,7 @@ function Viewer({
           {item.kind === "image" ? "🖼 画像" : "🎬 動画"}
           {item.format ? ` ・ ${item.format}` : ""}
           {item.duration ? ` ・ ${formatDuration(item.duration)}` : ""}
+          {sizeOf(item) ? ` ・ ${shortSize(sizeOf(item)!)}` : ""}
         </span>
         <span className="opacity-60">
           {index + 1} / {items.length}

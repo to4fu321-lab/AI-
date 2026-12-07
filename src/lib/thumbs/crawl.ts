@@ -925,6 +925,7 @@ export async function* crawl(
           cookie: f.cookie,
           ...(f.downloads !== undefined ? { downloads: f.downloads } : {}),
           ...(f.uploadedAt ? { uploadedAt: f.uploadedAt } : {}),
+          ...(f.size ? { size: f.size } : {}),
         });
       }
     }

@@ -55,6 +55,8 @@ export interface MediaItem {
   downloads?: number;
   /** 置き場にファイルが上がった時刻（ミリ秒）。置き場が教えてくれたときだけ */
   uploadedAt?: number;
+  /** ファイルの大きさ（バイト）。置き場が教えてくれたときだけ（ほかは画面が fp から読む） */
+  size?: number;
   /** サーバー内部用：確かめようとして時間切れになった回数 */
   tries?: number;
 }
