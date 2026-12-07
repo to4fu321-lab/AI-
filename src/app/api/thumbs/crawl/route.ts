@@ -100,6 +100,8 @@ export async function POST(request: Request) {
   const startedAt = Date.now();
   const chunkMs = Number(process.env.THUMBS_CHUNK_MS) || (maxDuration - 70) * 1000;
   const deadline = Date.now() + chunkMs;
+  /** この時刻に打ち切られる（長くかかる読み込みは、これより前に切り上げて次の回へ） */
+  const hardAt = Number(process.env.THUMBS_HARD_MS) ? Date.now() + Number(process.env.THUMBS_HARD_MS) : startedAt + (maxDuration - 12) * 1000;
   const encoder = new TextEncoder();
   const abort = new AbortController();
   request.signal.addEventListener("abort", () => abort.abort());
@@ -153,7 +155,7 @@ export async function POST(request: Request) {
       // 「復活したら保存」で見張っている動画（同じ指紋の動画が見つかったら、保存待ちにする）
       const watched = await watchedPrints().catch((): Watched => new Map());
       try {
-        for await (const event of crawl(raw, options, abort.signal, deadline, resume, progress)) {
+        for await (const event of crawl(raw, options, abort.signal, deadline, resume, progress, hardAt)) {
           if (closed) break;
           send(event);
           if (event.type === "media" && watched.size) await noticeFound(event.items, watched).catch(() => 0);

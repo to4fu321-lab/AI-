@@ -417,6 +417,8 @@ export async function* crawl(
   deadline: number,
   resume?: CrawlState,
   progress?: CrawlProgress,
+  /** この時刻（ミリ秒）に実行が打ち切られる。長くかかる読み込み（ファイルの多い Gofile のフォルダ）は、これより前に切り上げる */
+  hardAt = deadline + 10000,
 ): AsyncGenerator<CrawlEvent> {
   /** 時間切れまでに読み終わらなかったページ（1 回目は軽く読み直し、2 回目は飛ばす） */
   const stuck = new Map<string, number>(resume?.stuck ?? []);
@@ -883,10 +885,12 @@ export async function* crawl(
   const gofileMedia = async (
     ids: string[],
     allowBrowser = true,
-  ): Promise<{ media: MediaItem[]; error?: string; detail?: string; locked: { id: string; why: "need" | "wrong" }[] }> => {
+  ): Promise<{ media: MediaItem[]; error?: string; detail?: string; locked: { id: string; why: "need" | "wrong" }[]; more: string[] }> => {
     const todo = ids.filter((id) => !seenGofile.has(id) && !knownGofile.has(id)).slice(0, 10);
     const media: MediaItem[] = [];
     const locked: { id: string; why: "need" | "wrong" }[] = [];
+    /** 読み切れず、続きのページが残ったフォルダ（次の回に続きから読む） */
+    const more: string[] = [];
     let error: string | undefined;
     let detail: string | undefined;
     for (const id of todo) {
@@ -900,8 +904,11 @@ export async function* crawl(
         options.gofileTokens?.length ? options.gofileTokens : options.gofileToken,
         browserOk,
         options.gofilePasswords?.[id],
+        // 見つけた動画を確かめて送る時間を残して切り上げる（残りのページは次の回に続きから）
+        hardAt - 15000,
       ).catch(() => ({ files: [], error: "Gofile に接続できませんでした" }));
       if (r.locked) locked.push({ id, why: r.locked });
+      if (r.more) more.push(id);
       error ??= r.error;
       detail ??= r.detail;
       if (r.error && browserOk && /ブラウザ/.test(r.detail ?? "")) gofileBrowserFailed = true;
@@ -921,7 +928,7 @@ export async function* crawl(
         });
       }
     }
-    return { media, error, detail, locked };
+    return { media, error, detail, locked, more };
   };
   /** パスワード付きだった Gofile のフォルダを、画面に知らせる（画面がパスワードの入力欄を出す） */
   const lockedEvents = (locked: { id: string; why: "need" | "wrong" }[], depth: number): CrawlEvent[] =>
@@ -1167,7 +1174,15 @@ export async function* crawl(
       videos += ok.filter((m) => m.kind !== "image").length;
       // 読み終えたフォルダは、画面が覚えて次からは聞かない（読めなかった・確かめきれなかったものは覚えない）
       const lockedHere = g.locked.find((l) => l.id === share);
-      const readState = ok.length
+      // ファイルの多いフォルダで、続きのページが残った：次の回に続きから読む（まだ「読み終えた」にはしない）
+      const unfinished = g.more.includes(share);
+      if (unfinished) {
+        deferred.push(item);
+        events.push({ type: "note", url, message: `Gofile のフォルダ（${share}）はファイルが多いので、続きのページを読んでいます…` });
+      }
+      const readState = unfinished
+        ? undefined
+        : ok.length
         ? "ok"
         : lockedHere
           ? lockedHere.why === "wrong"
@@ -1183,7 +1198,7 @@ export async function* crawl(
         goneGofile++;
         thumbOnly(item.from ?? url, /見つかりません/.test(g.error ?? "") ? "Gofile で削除済み" : "Gofile に中身なし");
       }
-      if (!ok.length && !verified.rest.length && item.root) {
+      if (!ok.length && !verified.rest.length && item.root && !unfinished) {
         noted = true;
         events.push({
           type: "note",
@@ -1481,6 +1496,8 @@ export async function* crawl(
         const g = await gofileMedia(extracted.gofile, !lite);
         media.push(...g.media);
         events.push(...lockedEvents(g.locked, depth));
+        // 続きのページが残ったフォルダは、列に入れ直して続きから読む
+        for (const id of g.more) seenGofile.delete(id);
         // Gofile のアドレスだけを並べたページ（自分で入れたもの・X から集めたもの）で読めなかったときは、
         // 「ページに画像がない」ではなく、Gofile が読めなかった理由を伝える
         if (onlyGofile && !g.media.length && g.error) {
