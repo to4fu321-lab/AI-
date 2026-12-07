@@ -880,9 +880,13 @@ export async function* crawl(
   /** Gofile のフォルダの中身を、画像・動画の一覧にする（1 ページあたり 10 フォルダまで） */
   /** Gofile をブラウザで開いても読めなかった（この実行では、もうブラウザでは開かない。時間がかかるだけなので） */
   let gofileBrowserFailed = false;
-  const gofileMedia = async (ids: string[], allowBrowser = true): Promise<{ media: MediaItem[]; error?: string; detail?: string }> => {
+  const gofileMedia = async (
+    ids: string[],
+    allowBrowser = true,
+  ): Promise<{ media: MediaItem[]; error?: string; detail?: string; locked: { id: string; why: "need" | "wrong" }[] }> => {
     const todo = ids.filter((id) => !seenGofile.has(id) && !knownGofile.has(id)).slice(0, 10);
     const media: MediaItem[] = [];
+    const locked: { id: string; why: "need" | "wrong" }[] = [];
     let error: string | undefined;
     let detail: string | undefined;
     for (const id of todo) {
@@ -890,7 +894,14 @@ export async function* crawl(
       seenGofile.add(id);
       // ブラウザで開くのは時間がかかる（1 回 20〜40 秒）ので、区切りの時刻まで余裕があるときだけ
       const browserOk = allowBrowser && !gofileBrowserFailed && options.render !== "off" && Date.now() < deadline - 5000;
-      const r: GofileResult = await gofileFiles(id, signal, options.gofileTokens?.length ? options.gofileTokens : options.gofileToken, browserOk).catch(() => ({ files: [], error: "Gofile に接続できませんでした" }));
+      const r: GofileResult = await gofileFiles(
+        id,
+        signal,
+        options.gofileTokens?.length ? options.gofileTokens : options.gofileToken,
+        browserOk,
+        options.gofilePasswords?.[id],
+      ).catch(() => ({ files: [], error: "Gofile に接続できませんでした" }));
+      if (r.locked) locked.push({ id, why: r.locked });
       error ??= r.error;
       detail ??= r.detail;
       if (r.error && browserOk && /ブラウザ/.test(r.detail ?? "")) gofileBrowserFailed = true;
@@ -910,8 +921,11 @@ export async function* crawl(
         });
       }
     }
-    return { media, error, detail };
+    return { media, error, detail, locked };
   };
+  /** パスワード付きだった Gofile のフォルダを、画面に知らせる（画面がパスワードの入力欄を出す） */
+  const lockedEvents = (locked: { id: string; why: "need" | "wrong" }[], depth: number): CrawlEvent[] =>
+    locked.map((l) => ({ type: "page", url: `https://gofile.io/d/${l.id}`, depth, found: 0, gofile: l.why === "wrong" ? "wrong" : "locked" }));
 
   const readFrames = async (frameUrls: string[], topPage: string, parent: string, level: number): Promise<{ media: MediaItem[]; playerHint: boolean }> => {
     const media: MediaItem[] = [];
@@ -1152,7 +1166,16 @@ export async function* crawl(
       found += ok.length;
       videos += ok.filter((m) => m.kind !== "image").length;
       // 読み終えたフォルダは、画面が覚えて次からは聞かない（読めなかった・確かめきれなかったものは覚えない）
-      const readState = ok.length ? "ok" : !g.media.length && /見つかりません|ありませんでした/.test(g.error ?? "") ? "gone" : undefined;
+      const lockedHere = g.locked.find((l) => l.id === share);
+      const readState = ok.length
+        ? "ok"
+        : lockedHere
+          ? lockedHere.why === "wrong"
+            ? "wrong"
+            : "locked"
+          : !g.media.length && /見つかりません|ありませんでした/.test(g.error ?? "")
+            ? "gone"
+            : undefined;
       events.push({ type: "page", url, depth, found: ok.length, gofile: readState });
       if (ok.length) events.push({ type: "media", items: ok });
       // まとめサイトのカードから来た Gofile のフォルダが、消されていた・空だった：サムネイルだけ並べる（タップでまとめサイトのページ）
@@ -1457,6 +1480,7 @@ export async function* crawl(
       if (extracted.gofile.length) {
         const g = await gofileMedia(extracted.gofile, !lite);
         media.push(...g.media);
+        events.push(...lockedEvents(g.locked, depth));
         // Gofile のアドレスだけを並べたページ（自分で入れたもの・X から集めたもの）で読めなかったときは、
         // 「ページに画像がない」ではなく、Gofile が読めなかった理由を伝える
         if (onlyGofile && !g.media.length && g.error) {
@@ -1516,7 +1540,9 @@ export async function* crawl(
           ogImage ??= again.ogImage;
           if (wantsVideo) media.push(...(await tweetMedia([...again.tweets, ...r.tweets.map((id) => ({ id }))])));
           if (again.gofile.length) {
-            media.push(...(await gofileMedia(again.gofile)).media);
+            const g2 = await gofileMedia(again.gofile);
+            media.push(...g2.media);
+            events.push(...lockedEvents(g2.locked, depth));
             queueGofile(again.gofile, r.finalUrl);
           }
         } catch (err) {

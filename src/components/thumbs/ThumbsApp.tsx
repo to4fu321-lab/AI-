@@ -113,6 +113,8 @@ interface Job {
   settings?: CrawlSettings;
   /** 最後に受け取った途中経過。止まったときは「続きから」でここから再開する */
   resume?: CrawlState;
+  /** パスワード付きで読めなかった Gofile のフォルダ（wrong：入れたパスワードが違った） */
+  locked?: { id: string; wrong?: boolean }[];
 }
 
 type Filter = "all" | "image" | "video" | "new" | "dead";
@@ -170,6 +172,14 @@ const VIEW_KEY = "thumbs:view:v1";
 const ROUNDS_KEY = "thumbs:rounds:v1";
 /** 読んだ Gofile のフォルダ（番号 → 読んだ時刻）の保存場所。3 日たったら忘れる */
 const GOFILE_KNOWN_KEY = "thumbs:gofile-known:v1";
+/** パスワード付きの Gofile のフォルダのパスワード（番号 → パスワードの SHA-256。パスワードそのものは保存しない） */
+const GOFILE_PASS_KEY = "thumbs:gofile-pass:v1";
+
+/** パスワードの SHA-256（16 進）。Gofile のサイトと同じ形にして送る */
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 const GOFILE_KNOWN_MS = 3 * 24 * 60 * 60 * 1000;
 const MAX_GOFILE_KNOWN = 5000;
 /** 登録サイトの自動巡回（間隔の分・最後に巡回した時刻）の保存場所 */
@@ -513,6 +523,16 @@ export function ThumbsApp() {
       /* 保存できなくても動く */
     }
   }, []);
+  /** パスワード付きの Gofile のフォルダのパスワード（番号 → SHA-256） */
+  const gofilePass = useRef<Record<string, string>>({});
+  useEffect(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(GOFILE_PASS_KEY) ?? "{}");
+      if (v && typeof v === "object") gofilePass.current = v;
+    } catch {
+      /* なし */
+    }
+  }, []);
   const forgetKnown = useCallback(() => {
     gofileKnown.current = new Map();
     saveKnown();
@@ -754,6 +774,7 @@ export function ThumbsApp() {
                 // ブラウザから送られてきたページの中身（最初の 1 回だけ送る）
                 html: current ? undefined : html,
                 knownGofile: [...gofileKnown.current.keys()].slice(-MAX_GOFILE_KNOWN),
+                gofilePasswords: Object.keys(gofilePass.current).length ? Object.fromEntries(Object.entries(gofilePass.current).slice(-100)) : undefined,
                 // 前に動画が見つかったページ・投稿は読み直さない（新しく増えた分だけを読む）
                 ...(() => {
                   const k = knownOf(listNow.current.items);
@@ -783,7 +804,11 @@ export function ThumbsApp() {
                 if (event.type === "page") {
                   // 読んだ Gofile のフォルダを覚える（次からは聞かない）
                   const gid = event.gofile ? /^https:\/\/gofile\.io\/d\/([\w-]{4,40})/.exec(event.url)?.[1] : null;
-                  if (gid) {
+                  if (gid && (event.gofile === "locked" || event.gofile === "wrong")) {
+                    // パスワード付きで読めなかった：取得の行にパスワードの入力欄を出す（覚えない。入れたら読み直す）
+                    const wrong = event.gofile === "wrong";
+                    updateJob(id, (j) => ({ locked: [...(j.locked ?? []).filter((l) => l.id !== gid), { id: gid, wrong }].slice(-30) }));
+                  } else if (gid) {
                     gofileKnown.current.set(gid, Date.now());
                     knownDirty = true;
                   }
@@ -1233,6 +1258,18 @@ export function ThumbsApp() {
    * アドレスを知っている Gofile のフォルダを読む。1 つならそのフォルダを、いくつもあるときはまとめて 1 回の取得で読む。
    * 自分で入れたものなので、前に読んだフォルダ（次から聞かない覚え）でも読み直す
    */
+  /** パスワード付きの Gofile のフォルダに、パスワードを入れて読み直す */
+  const unlockGofile = async (jobId: string, folder: string, password: string) => {
+    const hash = await sha256Hex(password);
+    gofilePass.current = { ...gofilePass.current, [folder]: hash };
+    try {
+      localStorage.setItem(GOFILE_PASS_KEY, JSON.stringify(Object.fromEntries(Object.entries(gofilePass.current).slice(-100))));
+    } catch {
+      /* 保存できなくても、この回は読める */
+    }
+    updateJob(jobId, (j) => ({ locked: (j.locked ?? []).filter((l) => l.id !== folder) }));
+    startGofileList([folder]);
+  };
   const startGofileList = (ids: string[]) => {
     for (const id of ids) gofileKnown.current.delete(id);
     saveKnown();
@@ -1953,6 +1990,7 @@ export function ThumbsApp() {
                 onRemove={() => removeJob(job.id)}
                 newSince={newSince}
                 onFold={() => updateJob(job.id, { folded: !job.folded })}
+                onUnlock={(folder, password) => void unlockGofile(job.id, folder, password)}
               />
             ))}
           </ul>
@@ -2209,6 +2247,39 @@ function huntLabel(url: string): string {
   }
 }
 
+/** パスワード付きの Gofile のフォルダ：パスワードを入れて読む欄 */
+function LockedFolder({ folder, wrong, onUnlock }: { folder: string; wrong?: boolean; onUnlock: (folder: string, password: string) => void }) {
+  const [password, setPassword] = useState("");
+  return (
+    <form
+      className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-lg bg-amber-50 px-2 py-1.5 dark:bg-amber-950/30"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (password) onUnlock(folder, password);
+      }}
+    >
+      <span className="font-bold text-amber-700 dark:text-amber-300">
+        🔒 {wrong ? "パスワードが違います" : "パスワード付き"}
+      </span>
+      <a href={`https://gofile.io/d/${folder}`} target="_blank" rel="noreferrer" className="truncate text-neutral-500 underline">
+        gofile.io/d/{folder}
+      </a>
+      <input
+        type="password"
+        autoComplete="off"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        placeholder="パスワード"
+        aria-label={`gofile.io/d/${folder} のパスワード`}
+        className="min-w-0 flex-1 rounded-full border border-neutral-200 bg-white px-3 py-1 text-[16px] dark:border-neutral-700 dark:bg-neutral-900"
+      />
+      <button type="submit" disabled={!password} className="rounded-full bg-amber-500 px-3 py-1 font-bold text-white disabled:opacity-40">
+        読む
+      </button>
+    </form>
+  );
+}
+
 function JobRow({
   job,
   onResume,
@@ -2222,9 +2293,12 @@ function JobRow({
   onRemove,
   newSince,
   onFold,
+  onUnlock,
 }: {
   /** 「サイトで開く」のタイルを畳む・開く */
   onFold: () => void;
+  /** パスワード付きの Gofile のフォルダに、パスワードを入れて読む */
+  onUnlock: (folder: string, password: string) => void;
   newSince: number;
   job: Job;
   onResume: () => void;
@@ -2318,6 +2392,7 @@ function JobRow({
         </button>
       )}
       {job.gated && job.gated.length > 0 && !job.folded && <GatedPages pages={job.gated} newSince={newSince} />}
+      {job.locked?.map((l) => <LockedFolder key={l.id} folder={l.id} wrong={l.wrong} onUnlock={onUnlock} />)}
     </li>
   );
 }

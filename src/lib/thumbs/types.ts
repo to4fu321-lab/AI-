@@ -62,7 +62,7 @@ export interface MediaItem {
 /** /api/thumbs/crawl が 1 行ずつ返すイベント（NDJSON）。 */
 export type CrawlEvent =
   /** gofile：Gofile のフォルダを読み終えた印（ok: 中身があった / gone: 消されていた・空だった）。画面が「読んだフォルダ」として覚える */
-  | { type: "page"; url: string; depth: number; found: number; gofile?: "ok" | "gone" }
+  | { type: "page"; url: string; depth: number; found: number; gofile?: "ok" | "gone" | "locked" | "wrong" }
   | { type: "media"; items: MediaItem[] }
   | { type: "skip"; url: string; reason: string }
   | { type: "note"; url: string; message: string }
@@ -110,6 +110,8 @@ export interface CrawlOptions {
   skipHosts?: string[];
   /** 前に読んだ Gofile のフォルダの番号（画面が覚えているもの）。もう一度は聞かない（Gofile への問い合わせを減らす） */
   knownGofile?: string[];
+  /** パスワード付きの Gofile のフォルダのパスワード（番号 → パスワードの SHA-256 の 16 進。画面で計算したもの） */
+  gofilePasswords?: Record<string, string>;
   /**
    * 前に動画が見つかったページ（画面・巡回が覚えているもの。入力したページと同じ形に正規化前の URL）。
    * そこへのリンクは辿らない（新しく増えたページだけを読む。サイトへの問い合わせも減り、確認を求められにくくなる）。

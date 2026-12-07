@@ -67,6 +67,8 @@ export type GofileResult = {
   error?: string;
   /** 何が起きたかの記録（API の返事・ブラウザで見えたもの）。読めなかったときに画面へ出し、原因をつきとめる手がかりにする */
   detail?: string;
+  /** パスワード付きのフォルダだった（wrong：渡したパスワードが違った） */
+  locked?: "need" | "wrong";
 };
 
 const VIDEO_NAME_RE = /\.(?:mp4|m4v|mov|webm|mkv|avi|wmv|flv|ts|3gp|mpg|mpeg|ogv)$/i;
@@ -240,12 +242,14 @@ interface Answer {
 }
 
 /** ページの中で実行する：Gofile 自身のスクリプトに合言葉を作らせて、フォルダの中身を聞く */
-const ASK = async (folder: string, token: string): Promise<Answer> => {
+const ASK = async (folder: string, token: string, password: string | null): Promise<Answer> => {
   try {
     const generate = (globalThis as unknown as { generateWT?: (t: string) => Promise<string> | string }).generateWT;
     if (typeof generate !== "function") return { http: 0, status: "error-noGenerator", json: null };
     const wt = await generate(token);
     const query = new URLSearchParams({ page: "1", pageSize: "1000", sortField: "name", sortDirection: "1" });
+    // パスワード付きのフォルダ：パスワードの SHA-256（16 進）を password に付ける（Gofile のサイトと同じ渡し方）
+    if (password) query.set("password", password);
     const res = await fetch(`https://api.gofile.io/contents/${encodeURIComponent(folder)}?${query}`, {
       headers: { Authorization: `Bearer ${token}`, "X-Website-Token": wt, "X-BL": navigator.language || "" },
     });
@@ -270,7 +274,8 @@ const MAKE_GUEST = async (): Promise<{ http: number; status: string; token: stri
 
 /** 断られた理由を、わかる日本語にする */
 function describe(status: string): string {
-  if (status === "error-passwordRequired") return "パスワード付きの Gofile フォルダは読めません";
+  if (status === "error-passwordRequired") return "パスワード付きの Gofile フォルダです。取得の行の 🔒 からパスワードを入れると読めます";
+  if (status === "error-passwordWrong") return "Gofile のフォルダのパスワードが違います。取得の行の 🔒 から入れ直してください";
   if (status === "error-notFound") return "Gofile のフォルダが見つかりません（削除された可能性があります）";
   if (status === "error-notPremium") return "この Gofile フォルダは、有料会員でないと読めない設定です";
   if (status === "error-rateLimit" || status === "HTTP 429" || status === "error-blocked") {
@@ -303,13 +308,17 @@ function paced<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** フォルダの中身を聞く（中のフォルダも 2 段まで。ファイルは 300 個まで） */
-export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: string | string[], allowBrowser = true): Promise<GofileResult> {
+/**
+ * password：パスワード付きのフォルダのパスワードの SHA-256（16 進）。画面で計算して送ってくる（パスワードそのものはサーバーに送らない）
+ */
+export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: string | string[], allowBrowser = true, password?: string): Promise<GofileResult> {
   /** 使ってよいトークン（上から順に。断られたら次へ。全部だめならゲスト） */
   let queue = [...new Set([...(Array.isArray(givenToken) ? givenToken : givenToken ? [givenToken] : []), ...(process.env.GOFILE_TOKEN?.trim() ? [process.env.GOFILE_TOKEN.trim()] : [])])];
   const notes: string[] = [];
   // 前に（どのサーバーでも）読んだフォルダなら、Gofile には聞かずに覚えを使う
   const hit = await cached(id);
-  if (hit) {
+  // パスワードを渡されたときは、「パスワード付きで読めなかった」という覚えは使わない（聞き直す）
+  if (hit && !(password && hit.error)) {
     thumbsLog(`gofile ${id} files=${hit.files.length} 覚えを使用${hit.error ? `（${hit.error.slice(0, 40)}）` : ""}`);
     return hit;
   }
@@ -325,7 +334,8 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
   const fail = (status: string): GofileResult => {
     const error = describe(status);
     thumbsLog(`gofile ${id} files=0 ${status} ${notes.join(" ／ ").slice(0, 300)}`);
-    return { files: [], error, detail: notes.join(" ／ ").slice(0, 600) || undefined };
+    const locked = status === "error-passwordRequired" ? "need" : status === "error-passwordWrong" ? "wrong" : undefined;
+    return { files: [], error, detail: notes.join(" ／ ").slice(0, 600) || undefined, ...(locked ? { locked } : {}) };
   };
   if (Date.now() < blockedUntil) {
     notes.push(`止められています（あと ${Math.ceil((blockedUntil - Date.now()) / 60000)} 分・${blockedWhy}）`);
@@ -376,7 +386,7 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
   const files: GofileFile[] = [];
   const visit = async (folder: string, level: number, retried = false): Promise<void> => {
     if (stop || level > 2 || files.length >= 300 || signal.aborted || Date.now() < blockedUntil) return;
-    const answer = await paced(() => page.evaluate(ASK, folder, token!)).catch(
+    const answer = await paced(() => page.evaluate(ASK, folder, token!, password ?? null)).catch(
       (err): Answer => ({ http: 0, status: "error-browser", json: null, why: err instanceof Error ? err.message.slice(0, 100) : String(err) }),
     );
     notes.push(`${folder}：HTTP ${answer.http}・${answer.status}${answer.why ? `（${answer.why}）` : ""}`);
@@ -416,8 +426,10 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
       return;
     }
     const data = (answer.json.data ?? {}) as Record<string, unknown>;
-    if (data.canAccess === false) {
-      firstError ??= data.password || data.passwordStatus ? "error-passwordRequired" : "error-notPremium";
+    if (data.canAccess === false || (data.passwordStatus && data.passwordStatus !== "passwordOk")) {
+      const locked = !!(data.password || data.passwordStatus);
+      notes.push(`パスワードの状態：${String(data.passwordStatus ?? "なし")}`);
+      firstError ??= locked ? (password ? "error-passwordWrong" : "error-passwordRequired") : "error-notPremium";
       return;
     }
     const found = parseContents(answer.json, id, `gofile.io|accountToken=${token}`);
@@ -431,7 +443,8 @@ export async function gofileFiles(id: string, signal: AbortSignal, givenToken?: 
   }
   if (!files.length) {
     // 消されていた・空だった・有料会員向け・パスワード付きは、しばらく聞き直さない（止められた・断られたは覚えない）
-    const lasting = !firstError || /notFound|notPremium|passwordRequired|empty/.test(firstError);
+    // パスワードを渡して読めなかったとき（違った）は覚えない（入れ直したら、すぐ聞き直せるように）
+    const lasting = !firstError || (!password && /notFound|notPremium|passwordRequired|empty/.test(firstError));
     if (lasting) {
       await clearBlockCount();
       await remember(id, [], describe(firstError ?? "error-empty"));
