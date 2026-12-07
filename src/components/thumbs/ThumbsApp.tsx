@@ -152,7 +152,7 @@ const STORAGE_KEY = "thumbs:v1";
 const LIBRARY_KEY = "thumbs:library:v1";
 /** サーバーの登録サイトに、取得の設定が残っていなかったときの設定 */
 const FALLBACK_SITE_SETTINGS: CrawlSettings = { depth: 1, maxPages: 60, maxPagination: 5, crossSite: false, render: "auto", kinds: "all", robots: true };
-const MAX_ITEMS = 5000;
+const MAX_ITEMS = 10000;
 /** 「サイトで開く」に並べるページの数の上限（1 つの取得あたり） */
 const MAX_GATED = 2000;
 
@@ -607,8 +607,9 @@ export function ThumbsApp() {
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
       // サーバー描画と食い違わないよう、保存データの復元は表示後に 1 回だけ行う
       // 以前の取得で同じ動画が 2 個入っていたら、ここで 1 個にまとめる
+      // 保存のときに省いた id（src と同じもの）を戻す
       // eslint-disable-next-line react-hooks/set-state-in-effect
-      if (saved?.items) setItems(dedupeMedia(saved.items as Item[]));
+      if (saved?.items) setItems(dedupeMedia((saved.items as Item[]).map((i) => (i.id ? i : { ...i, id: i.src }))));
       if (typeof saved?.newSince === "number") {
         setNewSince(saved.newSince);
         newSinceRef.current = saved.newSince;
@@ -660,7 +661,17 @@ export function ThumbsApp() {
       // 途中経過は大きいので、新しい 5 件のジョブ分だけ保存する
       let kept = 0;
       const slimJobs = latest.current.jobs.map((j) => (j.resume && kept++ < 5 ? j : { ...j, resume: undefined }));
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({ items: latest.current.items.slice(0, MAX_ITEMS), jobs: slimJobs, newSince: newSinceRef.current }));
+      // 端末の保存の容量（5MB ほど）に入りきらないときは、新しいものから入るだけ保存する（古いものは、この画面を閉じると消える）
+      // id が src と同じものは id を省いて小さくする（読み込むときに戻す）
+      const slim = latest.current.items.map((i) => (i.id === i.src ? { ...i, id: undefined } : i));
+      for (let n = Math.min(MAX_ITEMS, slim.length); ; n = Math.floor(n * 0.75)) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ items: slim.slice(0, n), jobs: slimJobs, newSince: newSinceRef.current }));
+          break;
+        } catch (err) {
+          if (n < 200) throw err;
+        }
+      }
     } catch {
       /* 容量オーバーなどは無視 */
     }
