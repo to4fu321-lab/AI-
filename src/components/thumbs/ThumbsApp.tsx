@@ -11,6 +11,7 @@ import { videoApiUrls } from "@/lib/thumbs/videoApis";
 import { reviveKeyOf } from "@/lib/thumbs/reviveKey";
 import { codecName, codecProbes, readMediaInfo } from "@/lib/thumbs/mp4Info";
 import { xGofileBookmarklet, xGofileSearchUrl } from "./gofileBookmarklet";
+import { findGofileIds } from "@/lib/thumbs/gofileText";
 import { Library, MAX_HISTORY, MAX_SITES, type CrawlSettings, type HistoryEntry, type SavedSite } from "./Library";
 
 /** 一覧の 1 件。どの入力 URL（ジョブ）から見つかったかを覚えておく */
@@ -1198,27 +1199,54 @@ export function ThumbsApp() {
 
   const onSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    // 改行・スペース区切りで複数 URL をまとめて入れられる
-    const urls = input
-      .split(/[\s,]+/)
+    // Gofile のアドレス（gofile.io/d/番号）。崩した書き方・投稿の文ごと貼ったものからも拾う
+    const tokens = input
+      .split(/[\s,、]+/)
       .map((s) => s.trim())
-      .filter(Boolean)
-      .map((s) => (/^https?:\/\//i.test(s) ? s : `https://${s}`));
-    const valid = urls.filter((u) => {
-      try {
-        new URL(u);
-        return true;
-      } catch {
-        return false;
-      }
-    });
-    if (!valid.length) {
-      setFormError("URL を入力してください（例: https://example.com/gallery/）");
+      .filter(Boolean);
+    let gofile = findGofileIds(input, 300);
+    // 番号だけを並べたもの（AbC12x など。どれもドットのない英数字で、数字が混ざる）
+    if (!gofile.length && tokens.length && tokens.every((t) => /^[A-Za-z0-9]{5,12}$/.test(t) && /\d/.test(t))) gofile = tokens;
+    // 普通の URL（Gofile の分と、崩した書き方の切れ端は除く）
+    const valid = tokens
+      .filter((s) => !/gofile/i.test(s) && !(gofile.length && /^[A-Za-z0-9]{5,12}$/.test(s) && gofile.includes(s)))
+      .map((s) => (/^https?:\/\//i.test(s) ? s : `https://${s}`))
+      .filter((u) => {
+        try {
+          // ドメインらしいもの（example.com のように、ドットと文字の後ろ）だけ
+          return /\.[a-z]{2,}$/i.test(new URL(u).hostname);
+        } catch {
+          return false;
+        }
+      });
+    if (!gofile.length && !valid.length) {
+      setFormError("URL を入力してください（例: https://example.com/gallery/ ・ gofile.io/d/AbC12x）");
       return;
     }
     setFormError(null);
     setInput("");
+    if (gofile.length) startGofileList(gofile);
     for (const u of valid) void startJob(u);
+  };
+
+  /**
+   * アドレスを知っている Gofile のフォルダを読む。1 つならそのフォルダを、いくつもあるときはまとめて 1 回の取得で読む。
+   * 自分で入れたものなので、前に読んだフォルダ（次から聞かない覚え）でも読み直す
+   */
+  const startGofileList = (ids: string[]) => {
+    for (const id of ids) gofileKnown.current.delete(id);
+    saveKnown();
+    if (ids.length === 1) {
+      void startJob(`https://gofile.io/d/${ids[0]}`);
+      return;
+    }
+    const html = `<html><body>${ids.map((id) => `<a href="https://gofile.io/d/${id}">https://gofile.io/d/${id}</a>`).join("\n")}</body></html>`;
+    void startJob(
+      `https://gofile.io/#${ids.length}件`,
+      { depth: 0, maxPages: Math.min(400, ids.length + 20), maxPagination: 0, crossSite: true, render: "auto", kinds: "all", robots: true, gofileOnly: true },
+      undefined,
+      html,
+    );
   };
 
   /**
@@ -1620,15 +1648,26 @@ export function ThumbsApp() {
               </button>
             </div>
           </div>
-          <form onSubmit={onSubmit} className="flex gap-2">
+          <form onSubmit={onSubmit} noValidate className="flex gap-2">
             <input
-              type="url"
+              type="text"
               inputMode="url"
               autoCapitalize="off"
               autoCorrect="off"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="https://example.com/gallery/"
+              onPaste={(e) => {
+                // 1 行の入力欄は、貼った文の改行を消してつなげてしまう（gofile.io/d/AAAgofile.io/d/BBB）。改行を空白にして貼る
+                const text = e.clipboardData.getData("text");
+                if (!/[\r\n]/.test(text)) return;
+                e.preventDefault();
+                const el = e.currentTarget;
+                const flat = text.replace(/\s*[\r\n]+\s*/g, " ").trim();
+                const start = el.selectionStart ?? input.length;
+                const end = el.selectionEnd ?? input.length;
+                setInput(input.slice(0, start) + flat + input.slice(end));
+              }}
+              placeholder="https://example.com/gallery/ ・ gofile.io/d/…"
               className="min-w-0 flex-1 rounded-full border border-neutral-200 bg-neutral-50 px-4 py-2.5 text-[16px] text-neutral-900 caret-fuchsia-500 outline-none placeholder:text-neutral-400 focus:border-fuchsia-400 focus:bg-white dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:placeholder:text-neutral-500 dark:focus:bg-neutral-950"
             />
             <button

@@ -1455,7 +1455,14 @@ export async function* crawl(
       if (wantsVideo && !onlyGofile && extracted.playLinks.length) media.push(...(await playLinkMedia(extracted.playLinks, finalUrl)));
       // Gofile の共有フォルダへのリンクは、API で中身をもらう
       if (extracted.gofile.length) {
-        media.push(...(await gofileMedia(extracted.gofile, !lite)).media);
+        const g = await gofileMedia(extracted.gofile, !lite);
+        media.push(...g.media);
+        // Gofile のアドレスだけを並べたページ（自分で入れたもの・X から集めたもの）で読めなかったときは、
+        // 「ページに画像がない」ではなく、Gofile が読めなかった理由を伝える
+        if (onlyGofile && !g.media.length && g.error) {
+          noted = true;
+          events.push({ type: "note", url: finalUrl, message: g.detail ? `${g.error}［診断］${g.detail}` : g.error });
+        }
         // 1 ページで聞くのは 10 フォルダまで。残りは列に入れて、順に読む
         queueGofile(extracted.gofile, finalUrl);
       }
