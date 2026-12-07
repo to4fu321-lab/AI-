@@ -37,6 +37,29 @@ export interface GofileFile {
   /** ファイルを読むときに送る Cookie（"gofile.io|accountToken=…"） */
   cookie: string;
   pageUrl: string;
+  /** Gofile が数えているダウンロード回数（返事に入っていれば） */
+  downloads?: number;
+  /** Gofile に上がった時刻（ミリ秒。返事に入っていれば） */
+  uploadedAt?: number;
+}
+
+/**
+ * 返事の中の回数。Gofile の返事の項目名は公開の説明書きで確かめられなかったので、ありそうな名前を順に見る
+ * （ダウンロード回数がなければ、再生・アクセスの回数でもよい）
+ */
+const COUNT_KEYS = ["downloadCount", "downloads", "totalDownloadCount", "playCount", "views", "viewCount"];
+function countOf(c: Record<string, unknown>): number | undefined {
+  for (const k of COUNT_KEYS) {
+    const v = typeof c[k] === "string" ? Number(c[k]) : c[k];
+    if (typeof v === "number" && Number.isFinite(v) && v >= 0) return Math.round(v);
+  }
+  return undefined;
+}
+/** 作成時刻（秒でもミリ秒でも） */
+function timeOf(v: unknown): number | undefined {
+  const n = typeof v === "string" ? Number(v) : v;
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return undefined;
+  return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
 }
 
 export type GofileResult = {
@@ -76,6 +99,8 @@ function parseContents(json: Record<string, unknown>, rootId: string, cookie: st
       thumb: typeof c.thumbnail === "string" && /^https:\/\//.test(c.thumbnail) ? c.thumbnail : undefined,
       cookie,
       pageUrl: `https://gofile.io/d/${rootId}`,
+      downloads: countOf(c),
+      uploadedAt: timeOf(c.createTime),
     });
   }
   return { files, nested };
@@ -144,15 +169,18 @@ async function clearBlockCount() {
 /** 読めたフォルダは 3 日、消されていた・空だったフォルダは 1 日、聞き直さない */
 const CACHE_OK_MS = 3 * 24 * 60 * 60 * 1000;
 const CACHE_GONE_MS = 24 * 60 * 60 * 1000;
+/** これより前の覚えには、ダウンロード回数・上がった時刻が入っていないので使わない（聞き直す） */
+const CACHE_SINCE = Date.parse("2026-12-07T00:00:00Z");
 
 async function cached(code: string): Promise<GofileResult | null> {
   const pool = await db().catch(() => null);
   if (!pool) return null;
   const r = await pool
-    .query<{ files: GofileFile[]; error: string | null; age: number }>("select files, error, extract(epoch from now() - at) * 1000 as age from thumbs_gofile_cache where code = $1", [code])
+    .query<{ files: GofileFile[]; error: string | null; age: number; at_ms: number }>("select files, error, extract(epoch from now() - at) * 1000 as age, extract(epoch from at) * 1000 as at_ms from thumbs_gofile_cache where code = $1", [code])
     .catch(() => null);
   const row = r?.rows[0];
   if (!row || Number(row.age) > (row.error ? CACHE_GONE_MS : CACHE_OK_MS)) return null;
+  if (!row.error && Number(row.at_ms) < CACHE_SINCE) return null;
   return row.error ? { files: [], error: row.error } : { files: row.files };
 }
 
