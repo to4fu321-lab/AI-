@@ -209,7 +209,17 @@ const PATROL_KEY = "thumbs:patrol:v1";
 /** サーバーの自動巡回の結果を、どの時刻の分まで受け取ったかの保存場所 */
 const PATROL_SEEN_KEY = "thumbs:patrol-seen:v1";
 /** メニュー・取得の一覧を畳んでいるかの保存場所 */
-const FOLD_KEY = "thumbs:fold:v1";
+const FOLD_KEY = "thumbs:fold:v2";
+
+/** 設定の画面のタブ */
+type Panel = "hunt" | "crawl" | "auto" | "save" | "library";
+const PANELS: [Panel, string][] = [
+  ["hunt", "🔎 探す"],
+  ["crawl", "⚙️ 取得"],
+  ["auto", "🔁 巡回"],
+  ["save", "💾 保存"],
+  ["library", "⭐ 登録"],
+];
 /** 「探す」で使わない置き場・検索先の保存場所 */
 const HUNT_OFF_KEY = "thumbs:huntoff:v1";
 /** 「ファイル置き場を探す」で探す置き場 */
@@ -621,15 +631,24 @@ export function ThumbsApp() {
   const [patrolMin, setPatrolMin] = useState(0);
   const patrolLast = useRef(0);
   const [patrolAt, setPatrolAt] = useState(0);
-  /** 畳んでいるもの（メニュー・取得の一覧）。この端末に保存する */
-  const [menuOpen, setMenuOpen] = useState(true);
-  const [jobsOpen, setJobsOpen] = useState(true);
-  const toggleFold = (which: "menu" | "jobs") => {
-    const next = { menu: which === "menu" ? !menuOpen : menuOpen, jobs: which === "jobs" ? !jobsOpen : jobsOpen };
-    setMenuOpen(next.menu);
-    setJobsOpen(next.jobs);
+  /** 開いている設定のタブ（下から出る設定の画面。null は閉じている） */
+  const [panel, setPanel] = useState<Panel | null>(null);
+  // 設定を開いている間は、後ろの一覧がスクロールしないようにする
+  useEffect(() => {
+    if (!panel) return;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = overflow;
+    };
+  }, [panel]);
+  /** 取得の一覧を開いているか。この端末に保存する */
+  const [jobsOpen, setJobsOpen] = useState(false);
+  const toggleJobs = () => {
+    const next = !jobsOpen;
+    setJobsOpen(next);
     try {
-      localStorage.setItem(FOLD_KEY, JSON.stringify(next));
+      localStorage.setItem(FOLD_KEY, JSON.stringify({ jobs: next }));
     } catch {
       /* 保存できなくても動く */
     }
@@ -707,8 +726,7 @@ export function ThumbsApp() {
       const off = JSON.parse(localStorage.getItem(HUNT_OFF_KEY) ?? "[]");
       if (Array.isArray(off)) setHuntOff(off.filter((x): x is string => typeof x === "string").slice(0, 30));
       const fold = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "null");
-      if (fold?.menu === false) setMenuOpen(false);
-      if (fold?.jobs === false) setJobsOpen(false);
+      if (fold?.jobs === true) setJobsOpen(true);
       const known = JSON.parse(localStorage.getItem(GOFILE_KNOWN_KEY) ?? "[]");
       if (Array.isArray(known)) {
         const fresh = known.filter((e): e is [string, number] => Array.isArray(e) && typeof e[0] === "string" && typeof e[1] === "number" && Date.now() - e[1] < GOFILE_KNOWN_MS);
@@ -1033,8 +1051,8 @@ export function ThumbsApp() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 一度だけ、受け取ったトークンを入れる
     setGofileToken((prev) => prev || m[1]);
     setTokenArrived(m[1]);
-    // 「＋ トークンを足す」の欄に入れて見せる（メニューを開く）
-    setMenuOpen(true);
+    // 「＋ トークンを足す」の欄に入れて見せる（登録のタブを開く）
+    setPanel("library");
   }, []);
   // --- X の検索結果から集めた Gofile のフォルダを受け取る（#gofile-ids=番号,番号&tco=短縮リンク,…&from=…）。そのフォルダを読む ---
   useEffect(() => {
@@ -1939,32 +1957,30 @@ export function ThumbsApp() {
 
   return (
     <div className="min-h-screen bg-neutral-50 pb-16 text-neutral-900 [color-scheme:light] dark:bg-neutral-950 dark:text-neutral-100 dark:[color-scheme:dark]">
-      {/* メニューを開いている間は上に貼り付けない（スマホでは設定が画面の大半を占めて、下の設定が隠れてしまうため） */}
-      <header className={`${menuOpen ? "relative" : "sticky top-0"} z-30 border-b border-neutral-200 bg-white/90 backdrop-blur-md dark:border-neutral-800 dark:bg-neutral-950/90`}>
+      <header className="border-b border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-950">
         <div className="mx-auto max-w-6xl px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
-          <div className="mb-2 flex items-center justify-between">
-            <h1 className="flex items-center gap-2 text-lg font-black tracking-tight">
-              <Link href="/apps" aria-label="アプリ一覧へ" className="text-sm font-semibold text-neutral-400">
-                ‹ アプリ
-              </Link>
-              <span>
-                <span className="mr-1">🖼️</span>サムネ収集
-              </span>
+          <div className="mb-2.5 flex items-center gap-2">
+            <Link href="/apps" aria-label="アプリ一覧へ" className="-ml-1 px-1 text-lg font-semibold text-neutral-400">
+              ‹
+            </Link>
+            <h1 className="text-lg font-black tracking-tight">
+              <span className="mr-1">🖼️</span>サムネ収集
             </h1>
-            <div className="flex items-center gap-3">
-              {running && !menuOpen && <span className="animate-pulse text-xs font-semibold text-fuchsia-500">取得中…</span>}
-              {items.length > 0 && (
-                <button type="button" onClick={clearAll} className="text-xs font-semibold text-neutral-400 hover:text-red-500">
-                  すべて消す
-                </button>
-              )}
+            <div className="ml-auto flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => toggleFold("menu")}
-                aria-expanded={menuOpen}
-                className="rounded-full bg-neutral-200/70 px-3 py-1 text-xs font-bold text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+                onClick={() => setPanel("hunt")}
+                className="rounded-full bg-sky-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm active:scale-95"
               >
-                メニュー {menuOpen ? "▲" : "▼"}
+                🔎 探す
+              </button>
+              <button
+                type="button"
+                onClick={() => setPanel("crawl")}
+                aria-label="設定"
+                className="h-8 w-8 rounded-full bg-neutral-200/80 text-base dark:bg-neutral-800"
+              >
+                ⚙️
               </button>
             </div>
           </div>
@@ -1999,224 +2015,6 @@ export function ThumbsApp() {
           </form>
           {importing && <p className="mt-1.5 animate-pulse text-xs font-semibold text-sky-500">📥 ブラウザからページを受け取っています…</p>}
           {formError && <p className="mt-1.5 text-xs text-red-500">{formError}</p>}
-          {menuOpen && (
-          <>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={huntWord}
-              onChange={(e) => setHuntWord(e.target.value)}
-              placeholder="探すワード"
-              aria-label="探すワード"
-              className="min-w-0 flex-1 basis-full sm:basis-0 rounded-full border border-neutral-200 bg-neutral-50 px-4 py-2 text-[16px] text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-sky-400 focus:bg-white dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:placeholder:text-neutral-500"
-            />
-            <button
-              type="button"
-              onClick={startHunt}
-              title="X の投稿・掲示板・まとめサイトを検索して、動画の置き場（Gofile・pixeldrain・Google ドライブ・Dropbox・catbox）の共有リンクの中身を集めます（時間がかかります）"
-              className="shrink-0 rounded-full bg-sky-500 px-4 py-2 text-xs font-bold text-white shadow-sm active:scale-95"
-            >
-              🔎 ファイル置き場を探す
-            </button>
-            <button
-              type="button"
-              onClick={startVideoHunt}
-              title="キーワードで検索して、結果のサイト（動画サイト・X の投稿・掲示板・まとめ）を辿り、見つけた動画を集めます（数分かかります）"
-              className="shrink-0 rounded-full bg-emerald-500 px-4 py-2 text-xs font-bold text-white shadow-sm active:scale-95"
-            >
-              🔎 動画を探す
-            </button>
-            <XHunt appOrigin={appOrigin} />
-            <label className="flex items-center gap-1.5 text-xs text-neutral-500" title="ひととおり探し終わった後、さらに深く探すのを自動で何回続けるか（1 回ごとに、取っておいたリンクを 80 ページずつ読み進めます）">
-              深く探す回数
-              <select
-                value={huntRounds}
-                onChange={(e) => {
-                  const n = Number(e.target.value);
-                  setHuntRounds(n);
-                  try {
-                    localStorage.setItem(ROUNDS_KEY, String(n));
-                  } catch {
-                    /* 保存できなくても動く */
-                  }
-                }}
-                className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
-              >
-                {[0, 1, 2, 3, 5, 10, 20].map((n) => (
-                  <option key={n} value={n}>
-                    {n === 0 ? "なし" : `${n}回`}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          <details className="mt-2 rounded-xl border border-neutral-200 px-3 py-2 text-xs text-neutral-600 dark:border-neutral-800 dark:text-neutral-300">
-            <summary className="cursor-pointer select-none font-semibold">
-              ⚙️ 探す先の設定{huntOff.length ? `（${huntOff.length} 件を外しています）` : ""}
-            </summary>
-            <p className="mt-2 text-[11px] text-neutral-400">チェックを外したものは、「ファイル置き場を探す」「動画を探す」で使いません。</p>
-            <p className="mt-2 font-semibold">動画の置き場（ファイル置き場を探す）</p>
-            <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1.5">
-              {HUNT_HOSTS.map((h) => (
-                <label key={h} className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={!huntOff.includes(h)} onChange={() => toggleHunt(h)} className="h-4 w-4 accent-sky-500" />
-                  {h}
-                </label>
-              ))}
-            </div>
-            <p className="mt-3 font-semibold">検索先</p>
-            <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1.5">
-              {HUNT_ENGINES.map(([id, label]) => (
-                <label key={id} className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={!huntOff.includes(id)} onChange={() => toggleHunt(id)} className="h-4 w-4 accent-sky-500" />
-                  {label}
-                </label>
-              ))}
-            </div>
-          </details>
-          <details className="mt-2 rounded-xl border border-neutral-200 px-3 py-2 text-xs text-neutral-600 dark:border-neutral-800 dark:text-neutral-300">
-            <summary className="cursor-pointer select-none font-semibold">📥 ブラウザで見ているページを送る</summary>
-            <p className="mt-2 leading-relaxed">
-              「人間かどうかの確認」が出るサイトは、このアプリからは読めません。自分のブラウザで開いて見えているページなら、下のボタンでこのアプリに送って、動画とサムネを取り出せます。
-            </p>
-            <ol className="mt-2 list-decimal space-y-1 pl-5 leading-relaxed">
-              <li>下の「コードをコピー」を押す</li>
-              <li>ブラウザで適当なページをブックマークに追加し、そのブックマークを編集して、アドレス（URL）の欄をコピーしたコードに置き換える（名前は「サムネ収集に送る」など）</li>
-              <li>動画のあるページを開いた状態で、そのブックマークを選ぶ → 画面の上にピンクの帯（集めた数と「送る ▶」）が出ます</li>
-              <li>
-                <b>自分の指で下へスクロール</b>すると、出てきた動画・サムネ・リンクを集め続けます（「人間かどうかの確認」が出たら、先に自分で確認を通ってください）
-              </li>
-              <li>「送る ▶」（またはもう一度ブックマーク）を押す → このアプリが開いて、取得が始まります。やめるときは「×」</li>
-              <li>2026 年 12 月の更新でスクロールしながら集められるようになりました。前に作ったブックマークは、コードをコピーし直して入れ替えてください</li>
-            </ol>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={!bookmarklet}
-                onClick={() => {
-                  void navigator.clipboard?.writeText(bookmarklet).then(() => {
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 2500);
-                  });
-                }}
-                className="rounded-full bg-neutral-900 px-4 py-1.5 font-bold text-white disabled:opacity-40 dark:bg-white dark:text-neutral-900"
-              >
-                {copied ? "コピーしました ✓" : "コードをコピー"}
-              </button>
-              <span className="text-[11px] text-neutral-400">パソコンでは、コードをブックマークバーの新しいブックマークの URL に貼り付けます</span>
-            </div>
-            <textarea readOnly value={bookmarklet} rows={2} aria-label="ブックマークに入れるコード" className="mt-2 w-full rounded-md border border-neutral-200 bg-neutral-50 p-1.5 font-mono text-[10px] text-neutral-500 dark:border-neutral-700 dark:bg-neutral-900" />
-          </details>
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-xl border border-neutral-200 px-3 py-2 text-xs text-neutral-600 dark:border-neutral-800 dark:text-neutral-300">
-            <label className="flex items-center gap-1.5" title="登録サイト（☆）を、決めた間隔で自動で取得し直します。このページを開いている間だけ動きます">
-              🔁 登録サイトの自動巡回
-              <select
-                value={patrolMin}
-                onChange={(e) => changePatrol(Number(e.target.value))}
-                className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
-              >
-                {[0, 15, 30, 60, 180, 360].map((n) => (
-                  <option key={n} value={n}>
-                    {n === 0 ? "なし" : n < 60 ? `${n}分ごと` : `${n / 60}時間ごと`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {patrolMin > 0 && (
-              <span className="text-[11px] text-neutral-400">
-                {sites.length === 0
-                  ? "登録サイトがありません（履歴や一覧の ☆ で登録してください）"
-                  : serverPatrol
-                    ? `サーバーが巡回します（ブラウザを閉じていても動きます・15 分ごとに時刻を確認）。${serverNote}`
-                    : `次は ${new Date(patrolAt + patrolMin * 60000).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })} ごろ（このページを開いている間だけ動きます）`}
-              </span>
-            )}
-            {patrolMin > 0 && sites.length > 0 && (
-              <button
-                type="button"
-                disabled={serverBusy}
-                onClick={() => void (serverPatrol ? runServerPatrol() : runPatrol())}
-                className="rounded-full bg-neutral-200/70 px-3 py-1 font-bold disabled:opacity-50 dark:bg-neutral-800"
-              >
-                {serverBusy ? "巡回中…" : "今すぐ巡回"}
-              </button>
-            )}
-            {serverPatrol && <PushToggle />}
-            {serverPatrol && <AutoSavePanel driveOn={!!drive?.connected} />}
-            {serverPatrol && <SaverPanel driveOn={!!drive?.connected} />}
-            {knownCount > 0 && (
-              <span className="flex items-center gap-2 text-[11px] text-neutral-400">
-                読んだ Gofile フォルダ {knownCount} 件を覚えています（次からは聞きません・3 日で忘れます）
-                <button type="button" onClick={forgetKnown} className="rounded-full bg-neutral-200/70 px-2.5 py-0.5 font-bold text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
-                  忘れる
-                </button>
-              </span>
-            )}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-neutral-500">
-            <label className="flex items-center gap-1.5">
-              取得する種類
-              <select value={kinds} onChange={(e) => setKinds(e.target.value as "all" | "video" | "image")} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
-                <option value="all">すべて</option>
-                <option value="video">動画のみ</option>
-                <option value="image">画像のみ</option>
-              </select>
-            </label>
-            <label className="flex items-center gap-1.5">
-              下の階層
-              <select value={depth} onChange={(e) => setDepth(Number(e.target.value))} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
-                {[0, 1, 2, 3, 5, 10, 15, 20].map((n) => (
-                  <option key={n} value={n}>
-                    {n === 0 ? "辿らない" : `${n}階層`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-center gap-1.5">
-              ページ送り
-              <select value={maxPagination} onChange={(e) => setMaxPagination(Number(e.target.value))} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
-                {[0, 10, 30, 50].map((n) => (
-                  <option key={n} value={n}>
-                    {n === 0 ? "しない" : `${n}ページまで`}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-center gap-1.5">
-              全体で最大
-              <select value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value))} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
-                {[30, 100, 300, 1000].map((n) => (
-                  <option key={n} value={n}>
-                    {n}ページ
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex items-center gap-1.5">
-              ブラウザで開く
-              <select value={render} onChange={(e) => setRender(e.target.value as "auto" | "always" | "off")} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
-                <option value="auto">自動</option>
-                <option value="always">常に（遅い）</option>
-                <option value="off">使わない</option>
-              </select>
-            </label>
-            <label className="flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={crossSite}
-                onChange={(e) => setCrossSite(e.target.checked)}
-                className="h-4 w-4 accent-fuchsia-500"
-              />
-              別のサイトへのリンクも辿る
-            </label>
-            <label className="flex items-center gap-1.5" title="サイトが出している「自動で読まないで」という指定を守ります。入力したページ自体は常に読みます">
-              <input type="checkbox" checked={robots} onChange={(e) => setRobots(e.target.checked)} className="h-4 w-4 accent-fuchsia-500" />
-              robots.txt を守る
-            </label>
-            {running && <span className="animate-pulse font-semibold text-fuchsia-500">取得中…</span>}
-          </div>
-          </>
-          )}
         </div>
       </header>
 
@@ -2231,38 +2029,18 @@ export function ThumbsApp() {
             </button>
           </div>
         )}
-        {menuOpen && (
-        <Library
-          sites={sites}
-          history={history}
-          excludes={excludes}
-          onAddExclude={addExclude}
-          onRemoveExclude={removeExclude}
-          gofileToken={gofileToken}
-          onGofileToken={setGofileToken}
-          appOrigin={appOrigin}
-          incomingToken={tokenArrived}
-          now={now}
-          onRun={(url, settings) => void startJob(url, settings)}
-          onSave={saveSite}
-          onRemoveSite={removeSite}
-          onRemoveHistory={(url) => setHistory((list) => list.filter((h) => h.url !== url))}
-          onClearHistory={() => confirm("履歴をすべて消しますか？") && setHistory([])}
+        <StatusStrip
+          key={panel ? "open" : "closed"}
+          running={running}
+          jobs={jobs.length}
+          jobsOpen={jobsOpen}
+          onJobs={toggleJobs}
+          patrolMin={patrolMin}
+          sites={sites.length}
+          serverPatrol={serverPatrol}
+          drive={reviveOn ? drive : undefined}
+          onOpen={setPanel}
         />
-        )}
-        {jobs.length > 0 && (
-          <button
-            type="button"
-            onClick={() => toggleFold("jobs")}
-            aria-expanded={jobsOpen}
-            className="mt-3 flex w-full items-center justify-between rounded-xl bg-neutral-100 px-3 py-2 text-xs font-bold text-neutral-600 dark:bg-neutral-900 dark:text-neutral-300"
-          >
-            <span>
-              取得・検索の一覧（{jobs.length} 件{running ? "・取得中" : ""}）
-            </span>
-            <span>{jobsOpen ? "▲ 畳む" : "▼ 開く"}</span>
-          </button>
-        )}
         {jobs.length > 0 && jobsOpen && (
           <ul className="mt-1.5 flex flex-col gap-1.5">
             {jobs.map((job) => (
@@ -2287,7 +2065,8 @@ export function ThumbsApp() {
         )}
 
         {items.length > 0 && (
-          <div className="mt-3 flex flex-wrap items-center gap-2 py-1">
+          <div className="sticky top-0 z-20 -mx-4 mt-2 space-y-1.5 border-b border-neutral-200/70 bg-neutral-50/95 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur-md dark:border-neutral-800/70 dark:bg-neutral-950/95">
+            <div className="-mx-4 flex gap-1.5 overflow-x-auto px-4 [scrollbar-width:none]">
             {(
               [
                 ["all", "すべて"],
@@ -2304,7 +2083,7 @@ export function ThumbsApp() {
                 key={value}
                 type="button"
                 onClick={() => setFilter(value)}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold transition ${
                   filter === value
                     ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900"
                     : "bg-neutral-200/70 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300"
@@ -2313,12 +2092,14 @@ export function ThumbsApp() {
                 {label} <span className="opacity-60">{counts[value]}</span>
               </button>
             ))}
+            </div>
+            <div className="flex items-center gap-1.5">
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value as Sort)}
               aria-label="並び順"
               title="並び順（ダウンロード回数・上がった日は Gofile が教えてくれたものだけ。長さは調べ終わったものだけ。わからないものは後ろに並びます）"
-              className="h-7 rounded-full bg-neutral-200/70 px-2.5 text-xs font-bold text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+              className="h-7 min-w-0 shrink rounded-full bg-neutral-200/70 px-2 text-xs font-bold text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
             >
               <option value="found">↕ 見つけた順</option>
               <option value="popular">⬇ 人気順</option>
@@ -2332,13 +2113,13 @@ export function ThumbsApp() {
               <button
                 type="button"
                 onClick={() => setKeepOpen((v) => !v)}
-                className={`h-7 rounded-full px-2.5 text-xs font-bold ${keepOpen ? "bg-emerald-600 text-white" : "bg-neutral-200/70 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"}`}
+                className={`h-7 shrink-0 rounded-full px-2.5 text-xs font-bold ${keepOpen ? "bg-emerald-600 text-white" : "bg-neutral-200/70 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"}`}
                 title="今の並び順の上から何本かをサーバーに保存し、残りに 🔔（消えて復活したら保存）を付けます"
               >
-                📦 まとめて残す
+                📦 残す
               </button>
             )}
-            <div className="ml-auto flex items-center gap-1.5 text-xs text-neutral-500" title="一覧の大きさ（スマホは 2 本指のピンチ、パソコンは Ctrl + ホイールでも変えられます）">
+            <div className="ml-auto flex shrink-0 items-center gap-1.5 text-xs text-neutral-500" title="一覧の大きさ（スマホは 2 本指のピンチ、パソコンは Ctrl + ホイールでも変えられます）">
               <button
                 type="button"
                 onClick={() => setShape(shape === "square" ? "wide" : "square")}
@@ -2364,7 +2145,7 @@ export function ThumbsApp() {
                 value={tile}
                 onChange={(e) => setTile(Number(e.target.value))}
                 aria-label="サムネイルの大きさ"
-                className="w-20 accent-fuchsia-500 sm:w-28"
+                className="hidden w-24 accent-fuchsia-500 sm:block sm:w-28"
               />
               <button
                 type="button"
@@ -2375,6 +2156,7 @@ export function ThumbsApp() {
               >
                 ＋
               </button>
+            </div>
             </div>
           </div>
         )}
@@ -2392,7 +2174,7 @@ export function ThumbsApp() {
           />
         )}
 
-        {items.length === 0 && jobs.length === 0 && <EmptyState />}
+        {items.length === 0 && jobs.length === 0 && <EmptyState onOpen={setPanel} />}
 
         {filter === "dead" && visible.length > 0 && (
           <div className="mt-2 space-y-2 rounded-xl border border-amber-300/60 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-100">
@@ -2549,6 +2331,309 @@ export function ThumbsApp() {
         />
       )}
 
+      {panel && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-4" onClick={() => setPanel(null)}>
+          <div
+            role="dialog"
+            aria-label="設定"
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-[80dvh] max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-neutral-950 sm:rounded-2xl"
+          >
+            <div className="flex items-center gap-1 border-b border-neutral-200 px-2 pb-2 pt-3 dark:border-neutral-800">
+              <div className="flex flex-1 gap-1 overflow-x-auto [scrollbar-width:none]">
+                {PANELS.map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setPanel(id)}
+                    className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-bold ${
+                      panel === id ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "text-neutral-500 dark:text-neutral-400"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button type="button" onClick={() => setPanel(null)} aria-label="閉じる" className="h-8 w-8 shrink-0 rounded-full bg-neutral-200/80 text-lg dark:bg-neutral-800">
+                ×
+              </button>
+            </div>
+            <div className="overflow-y-auto overscroll-contain px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-3">
+              {panel === "hunt" && (
+                <>
+                  <p className="mb-2 text-[11px] text-neutral-400">言葉で探して、見つけた動画を一覧に足します。X は「X で探す」から、あなたのブラウザで検索します。</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={huntWord}
+              onChange={(e) => setHuntWord(e.target.value)}
+              placeholder="探すワード"
+              aria-label="探すワード"
+              className="min-w-0 flex-1 basis-full sm:basis-0 rounded-full border border-neutral-200 bg-neutral-50 px-4 py-2 text-[16px] text-neutral-900 outline-none placeholder:text-neutral-400 focus:border-sky-400 focus:bg-white dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:placeholder:text-neutral-500"
+            />
+            <button
+              type="button"
+              onClick={startHunt}
+              title="X の投稿・掲示板・まとめサイトを検索して、動画の置き場（Gofile・pixeldrain・Google ドライブ・Dropbox・catbox）の共有リンクの中身を集めます（時間がかかります）"
+              className="shrink-0 rounded-full bg-sky-500 px-4 py-2 text-xs font-bold text-white shadow-sm active:scale-95"
+            >
+              🔎 ファイル置き場を探す
+            </button>
+            <button
+              type="button"
+              onClick={startVideoHunt}
+              title="キーワードで検索して、結果のサイト（動画サイト・X の投稿・掲示板・まとめ）を辿り、見つけた動画を集めます（数分かかります）"
+              className="shrink-0 rounded-full bg-emerald-500 px-4 py-2 text-xs font-bold text-white shadow-sm active:scale-95"
+            >
+              🔎 動画を探す
+            </button>
+            <XHunt appOrigin={appOrigin} />
+            <label className="flex items-center gap-1.5 text-xs text-neutral-500" title="ひととおり探し終わった後、さらに深く探すのを自動で何回続けるか（1 回ごとに、取っておいたリンクを 80 ページずつ読み進めます）">
+              深く探す回数
+              <select
+                value={huntRounds}
+                onChange={(e) => {
+                  const n = Number(e.target.value);
+                  setHuntRounds(n);
+                  try {
+                    localStorage.setItem(ROUNDS_KEY, String(n));
+                  } catch {
+                    /* 保存できなくても動く */
+                  }
+                }}
+                className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+              >
+                {[0, 1, 2, 3, 5, 10, 20].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 0 ? "なし" : `${n}回`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <details className="mt-2 rounded-xl border border-neutral-200 px-3 py-2 text-xs text-neutral-600 dark:border-neutral-800 dark:text-neutral-300">
+            <summary className="cursor-pointer select-none font-semibold">
+              ⚙️ 探す先の設定{huntOff.length ? `（${huntOff.length} 件を外しています）` : ""}
+            </summary>
+            <p className="mt-2 text-[11px] text-neutral-400">チェックを外したものは、「ファイル置き場を探す」「動画を探す」で使いません。</p>
+            <p className="mt-2 font-semibold">動画の置き場（ファイル置き場を探す）</p>
+            <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1.5">
+              {HUNT_HOSTS.map((h) => (
+                <label key={h} className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={!huntOff.includes(h)} onChange={() => toggleHunt(h)} className="h-4 w-4 accent-sky-500" />
+                  {h}
+                </label>
+              ))}
+            </div>
+            <p className="mt-3 font-semibold">検索先</p>
+            <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1.5">
+              {HUNT_ENGINES.map(([id, label]) => (
+                <label key={id} className="flex items-center gap-1.5">
+                  <input type="checkbox" checked={!huntOff.includes(id)} onChange={() => toggleHunt(id)} className="h-4 w-4 accent-sky-500" />
+                  {label}
+                </label>
+              ))}
+            </div>
+          </details>
+          <details className="mt-2 rounded-xl border border-neutral-200 px-3 py-2 text-xs text-neutral-600 dark:border-neutral-800 dark:text-neutral-300">
+            <summary className="cursor-pointer select-none font-semibold">📥 ブラウザで見ているページを送る</summary>
+            <p className="mt-2 leading-relaxed">
+              「人間かどうかの確認」が出るサイトは、このアプリからは読めません。自分のブラウザで開いて見えているページなら、下のボタンでこのアプリに送って、動画とサムネを取り出せます。
+            </p>
+            <ol className="mt-2 list-decimal space-y-1 pl-5 leading-relaxed">
+              <li>下の「コードをコピー」を押す</li>
+              <li>ブラウザで適当なページをブックマークに追加し、そのブックマークを編集して、アドレス（URL）の欄をコピーしたコードに置き換える（名前は「サムネ収集に送る」など）</li>
+              <li>動画のあるページを開いた状態で、そのブックマークを選ぶ → 画面の上にピンクの帯（集めた数と「送る ▶」）が出ます</li>
+              <li>
+                <b>自分の指で下へスクロール</b>すると、出てきた動画・サムネ・リンクを集め続けます（「人間かどうかの確認」が出たら、先に自分で確認を通ってください）
+              </li>
+              <li>「送る ▶」（またはもう一度ブックマーク）を押す → このアプリが開いて、取得が始まります。やめるときは「×」</li>
+              <li>2026 年 12 月の更新でスクロールしながら集められるようになりました。前に作ったブックマークは、コードをコピーし直して入れ替えてください</li>
+            </ol>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={!bookmarklet}
+                onClick={() => {
+                  void navigator.clipboard?.writeText(bookmarklet).then(() => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2500);
+                  });
+                }}
+                className="rounded-full bg-neutral-900 px-4 py-1.5 font-bold text-white disabled:opacity-40 dark:bg-white dark:text-neutral-900"
+              >
+                {copied ? "コピーしました ✓" : "コードをコピー"}
+              </button>
+              <span className="text-[11px] text-neutral-400">パソコンでは、コードをブックマークバーの新しいブックマークの URL に貼り付けます</span>
+            </div>
+            <textarea readOnly value={bookmarklet} rows={2} aria-label="ブックマークに入れるコード" className="mt-2 w-full rounded-md border border-neutral-200 bg-neutral-50 p-1.5 font-mono text-[10px] text-neutral-500 dark:border-neutral-700 dark:bg-neutral-900" />
+          </details>
+                </>
+              )}
+              {panel === "crawl" && (
+                <>
+                  <p className="mb-2 text-[11px] text-neutral-400">上の欄に URL を入れて「取得」したときの読み方です。</p>
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-neutral-500">
+            <label className="flex items-center gap-1.5">
+              取得する種類
+              <select value={kinds} onChange={(e) => setKinds(e.target.value as "all" | "video" | "image")} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
+                <option value="all">すべて</option>
+                <option value="video">動画のみ</option>
+                <option value="image">画像のみ</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5">
+              下の階層
+              <select value={depth} onChange={(e) => setDepth(Number(e.target.value))} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
+                {[0, 1, 2, 3, 5, 10, 15, 20].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 0 ? "辿らない" : `${n}階層`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5">
+              ページ送り
+              <select value={maxPagination} onChange={(e) => setMaxPagination(Number(e.target.value))} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
+                {[0, 10, 30, 50].map((n) => (
+                  <option key={n} value={n}>
+                    {n === 0 ? "しない" : `${n}ページまで`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5">
+              全体で最大
+              <select value={maxPages} onChange={(e) => setMaxPages(Number(e.target.value))} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
+                {[30, 100, 300, 1000].map((n) => (
+                  <option key={n} value={n}>
+                    {n}ページ
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5">
+              ブラウザで開く
+              <select value={render} onChange={(e) => setRender(e.target.value as "auto" | "always" | "off")} className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
+                <option value="auto">自動</option>
+                <option value="always">常に（遅い）</option>
+                <option value="off">使わない</option>
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={crossSite}
+                onChange={(e) => setCrossSite(e.target.checked)}
+                className="h-4 w-4 accent-fuchsia-500"
+              />
+              別のサイトへのリンクも辿る
+            </label>
+            <label className="flex items-center gap-1.5" title="サイトが出している「自動で読まないで」という指定を守ります。入力したページ自体は常に読みます">
+              <input type="checkbox" checked={robots} onChange={(e) => setRobots(e.target.checked)} className="h-4 w-4 accent-fuchsia-500" />
+              robots.txt を守る
+            </label>
+          </div>
+            {knownCount > 0 && (
+              <p className="mt-3 flex flex-wrap items-center gap-2 text-[11px] text-neutral-400">
+                読んだ Gofile フォルダ {knownCount} 件を覚えています（次からは聞きません・3 日で忘れます）
+                <button type="button" onClick={forgetKnown} className="rounded-full bg-neutral-200/70 px-2.5 py-0.5 font-bold text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">
+                  忘れる
+                </button>
+              </p>
+            )}
+            {items.length > 0 && (
+              <button type="button" onClick={clearAll} className="mt-4 rounded-full border border-red-300 px-3 py-1.5 text-xs font-bold text-red-500 dark:border-red-800">
+                🗑 一覧をすべて消す
+              </button>
+            )}
+                </>
+              )}
+              {panel === "auto" && (
+                <>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-neutral-600 dark:text-neutral-300">
+              <label className="flex items-center gap-1.5 font-semibold" title="登録サイト（☆）を、決めた間隔で自動で取得し直します">
+                🔁 登録サイトを自動で巡回
+                <select
+                  value={patrolMin}
+                  onChange={(e) => changePatrol(Number(e.target.value))}
+                  className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+                >
+                  {[0, 15, 30, 60, 180, 360].map((n) => (
+                    <option key={n} value={n}>
+                      {n === 0 ? "しない" : n < 60 ? `${n}分ごと` : `${n / 60}時間ごと`}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {patrolMin > 0 && sites.length > 0 && (
+                <button
+                  type="button"
+                  disabled={serverBusy}
+                  onClick={() => void (serverPatrol ? runServerPatrol() : runPatrol())}
+                  className="rounded-full bg-neutral-200/70 px-3 py-1 font-bold disabled:opacity-50 dark:bg-neutral-800"
+                >
+                  {serverBusy ? "巡回中…" : "今すぐ巡回"}
+                </button>
+              )}
+            </div>
+            {patrolMin > 0 && (
+              <p className="mt-1.5 text-[11px] text-neutral-400">
+                {sites.length === 0
+                  ? "登録サイトがありません（「⭐ 登録」タブや、取得の一覧の ☆ で登録してください）"
+                  : serverPatrol
+                    ? `サーバーが巡回します（ブラウザを閉じていても動きます・15 分ごとに時刻を確認）。${serverNote}`
+                    : `次は ${new Date(patrolAt + patrolMin * 60000).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })} ごろ（このページを開いている間だけ動きます）`}
+              </p>
+            )}
+            {serverPatrol && (
+              <div className="mt-3">
+                <PushToggle />
+              </div>
+            )}
+                </>
+              )}
+              {panel === "save" && (
+                <div className="space-y-3">
+                  {reviveOn ? (
+                    <DrivePanel drive={drive} note={driveNote} onChanged={() => void loadDrive()} />
+                  ) : (
+                    <p className="text-xs text-neutral-500">保存先（データベース・Blob）が使えないため、サーバーへの保存は使えません。</p>
+                  )}
+                  {serverPatrol ? (
+                    <>
+                      <AutoSavePanel driveOn={!!drive?.connected} />
+                      <SaverPanel driveOn={!!drive?.connected} />
+                    </>
+                  ) : (
+                    <p className="text-xs text-neutral-500">🌙 自動保存・☁️ 無料の保存係は、サーバーの巡回が使えるときに設定できます。</p>
+                  )}
+                </div>
+              )}
+              {panel === "library" && (
+                <Library
+                  sites={sites}
+                  history={history}
+                  excludes={excludes}
+                  onAddExclude={addExclude}
+                  onRemoveExclude={removeExclude}
+                  gofileToken={gofileToken}
+                  onGofileToken={setGofileToken}
+                  appOrigin={appOrigin}
+                  incomingToken={tokenArrived}
+                  now={now}
+                  onRun={(url, settings) => void startJob(url, settings)}
+                  onSave={saveSite}
+                  onRemoveSite={removeSite}
+                  onRemoveHistory={(url) => setHistory((list) => list.filter((h) => h.url !== url))}
+                  onClearHistory={() => confirm("履歴をすべて消しますか？") && setHistory([])}
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {viewer !== null && (
         <Viewer
           items={visible}
@@ -2583,30 +2668,111 @@ export function ThumbsApp() {
   );
 }
 
-function EmptyState() {
+function EmptyState({ onOpen }: { onOpen: (p: Panel) => void }) {
   return (
-    <div className="mx-auto mt-12 max-w-md text-center text-sm leading-relaxed text-neutral-500">
-      <p className="text-4xl">🔎</p>
-      <p className="mt-3 font-semibold text-neutral-700 dark:text-neutral-300">URL を入れると、その先の画像・動画のサムネイルを集めます</p>
-      <ul className="mt-4 space-y-1.5 text-left text-xs">
-        <li>・続けて別の URL を入れると、一覧にどんどん追加されます（改行区切りでまとめて入力も可）</li>
-        <li>・「下の階層」を選ぶと、入力したページより下のページもリンクを辿って集めます（最大20階層）</li>
-        <li>・「ページ送り」で、2ページ目・次へ などの続きのページも集めます（最大50ページ）</li>
-        <li>・動画が見つからないときは、自動でリンク先（同じサイトの別の場所・もっと下の階層・別のサイト）まで広げて動画を探します</li>
-        <li>・「別のサイトへのリンクも辿る」にすると、最初から別サイトの画像・動画も集めます</li>
-        <li>・サイトが自動アクセスを断るときや、年齢確認の入口があるときは、ブラウザで開き直して進みます</li>
-        <li>・JavaScript で画像を後から出すサイトは、自動でブラウザで開いて集めます（少し時間がかかります）</li>
-        <li>・取得した URL は履歴に残り、よく使うサイトは ☆ で 5 個まで登録できます</li>
-        <li>・🎬 は動画、🖼 は画像。右下の数字は動画の長さ。タップで再生・拡大、ダウンロードもできます</li>
-        <li>・一覧の大きさは右上の − ＋ で変えられます（スマホは 2 本指でピンチ、パソコンは Ctrl + ホイールでも）</li>
-        <li>・Google ドライブ・Dropbox（フォルダも）・OneDrive・Gofile などの共有リンクも、そのまま入れれば動画を取り出します</li>
-        <li>・X（旧 Twitter）の投稿の URL や、X の動画保存・ランキング系サイトも、投稿の番号から動画を取り出します</li>
-        <li>・広告は自動で止め、再生ボタンや「広告をスキップ」も自動で押して、奥にある動画を探します</li>
-        <li>・サムネイルのない動画は、動画から 1 コマ取り出してサムネイルを作ります（この端末に保存）</li>
-        <li>・一覧はこの端末のブラウザに保存されます</li>
-      </ul>
+    <div className="mx-auto mt-10 max-w-md text-center text-sm leading-relaxed text-neutral-500">
+      <p className="text-4xl">🖼️</p>
+      <p className="mt-3 font-bold text-neutral-700 dark:text-neutral-200">ここに動画・画像のサムネイルが並びます</p>
+      <div className="mt-4 space-y-2 text-left text-xs">
+        <p className="rounded-xl bg-white px-3 py-2.5 shadow-sm dark:bg-neutral-900">
+          <b>① URL から</b>：上の欄にページや共有リンク（Gofile・Google ドライブ・X の投稿など）を貼って「取得」
+        </p>
+        <button type="button" onClick={() => onOpen("hunt")} className="block w-full rounded-xl bg-white px-3 py-2.5 text-left shadow-sm dark:bg-neutral-900">
+          <b>② 言葉で</b>：🔎 探す → ワードを入れて「動画を探す」・X で探す <span className="text-sky-500">開く ›</span>
+        </button>
+        <button type="button" onClick={() => onOpen("auto")} className="block w-full rounded-xl bg-white px-3 py-2.5 text-left shadow-sm dark:bg-neutral-900">
+          <b>③ 自動で</b>：よく見るサイトを ☆ 登録して、巡回で新着を集める <span className="text-sky-500">開く ›</span>
+        </button>
+      </div>
+      <details className="mt-4 text-left text-xs">
+        <summary className="cursor-pointer text-center font-semibold">できることをもっと見る</summary>
+        <ul className="mt-2 space-y-1.5">
+          <li>・続けて別の URL を入れると、一覧にどんどん追加されます（改行区切りでまとめて入力も可）</li>
+          <li>・⚙️ 取得 の「下の階層」「ページ送り」で、リンクの先や 2 ページ目以降も集めます</li>
+          <li>・サイトが自動アクセスを断るときや、JavaScript で後から出すサイトは、自動でブラウザで開き直します</li>
+          <li>・「人間かどうかの確認」が出るサイトは、🔎 探す の「📥 ブラウザで見ているページを送る」で送れます</li>
+          <li>・タイルをタップで再生・拡大、長押しで複数選択。2 本指のピンチで一覧の大きさを変えられます</li>
+          <li>・一覧はこの端末のブラウザに保存されます</li>
+        </ul>
+      </details>
     </div>
   );
+}
+
+/** 今の状態をひと目で（タップでその設定を開く） */
+function StatusStrip({
+  running,
+  jobs,
+  jobsOpen,
+  onJobs,
+  patrolMin,
+  sites,
+  serverPatrol,
+  drive,
+  onOpen,
+}: {
+  running: boolean;
+  jobs: number;
+  jobsOpen: boolean;
+  onJobs: () => void;
+  patrolMin: number;
+  sites: number;
+  serverPatrol: boolean;
+  /** 保存先が使えるときだけ（使えなければ undefined） */
+  drive: DriveInfo | null | undefined;
+  onOpen: (p: Panel) => void;
+}) {
+  const [srv, setSrv] = useState<{ autoSave?: AutoSaveCfg; autoToday?: number; saver?: { active: boolean; hasKey: boolean; seenAt: number | null } } | null>(null);
+  useEffect(() => {
+    if (!serverPatrol) return;
+    let alive = true;
+    void fetch(`/api/thumbs/patrol?since=${Date.now()}`)
+      .then((r) => r.json())
+      .then((d) => alive && setSrv(d))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [serverPatrol]);
+  const chip = (key: string, label: React.ReactNode, tone: "on" | "off" | "warn" | "busy", onClick: () => void) => (
+    <button
+      key={key}
+      type="button"
+      onClick={onClick}
+      className={`flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+        tone === "on"
+          ? "border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200"
+          : tone === "warn"
+            ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
+            : tone === "busy"
+              ? "animate-pulse border-fuchsia-200 bg-fuchsia-50 text-fuchsia-700 dark:border-fuchsia-900 dark:bg-fuchsia-950/40 dark:text-fuchsia-200"
+              : "border-neutral-200 bg-white text-neutral-500 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400"
+      }`}
+    >
+      {label}
+    </button>
+  );
+  const chips: React.ReactNode[] = [];
+  if (jobs > 0 || running) chips.push(chip("jobs", <>{running ? "⏳ 取得中" : "📋 取得"} {jobs} 件 {jobsOpen ? "▲" : "▼"}</>, running ? "busy" : "off", onJobs));
+  chips.push(
+    chip(
+      "patrol",
+      patrolMin === 0 ? "🔁 巡回 オフ" : `🔁 巡回 ${patrolMin < 60 ? `${patrolMin}分` : `${patrolMin / 60}時間`}ごと・☆${sites}`,
+      patrolMin === 0 ? "off" : sites === 0 ? "warn" : "on",
+      () => onOpen("auto"),
+    ),
+  );
+  if (drive !== undefined) chips.push(chip("drive", drive?.connected ? "📂 ドライブ 接続中" : "📂 ドライブ 未接続", drive?.connected ? "on" : "warn", () => onOpen("save")));
+  if (srv?.autoSave) {
+    const a = srv.autoSave;
+    chips.push(chip("auto", a.on ? `🌙 自動保存 ${srv.autoToday ?? 0}/${a.perDay}` : "🌙 自動保存 オフ", a.on ? "on" : "off", () => onOpen("save")));
+  }
+  if (srv?.saver) {
+    const v = srv.saver;
+    chips.push(chip("saver", v.active ? "☁️ 保存係 🟢" : v.hasKey && v.seenAt ? "☁️ 保存係 止まっている" : "☁️ 保存係 未設定", v.active ? "on" : v.hasKey && v.seenAt ? "warn" : "off", () => onOpen("save")));
+  }
+  chips.push(chip("lib", `⭐ 登録 ${sites}`, "off", () => onOpen("library")));
+  return <div className="-mx-4 mt-3 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none]">{chips}</div>;
 }
 
 /** Gofile 探しの取得の名前（検索の URL のままだと読みにくいので） */
@@ -3090,7 +3256,7 @@ function Thumb({
       {media}
       {(item.dead || revive) && (
         <span
-          className={`absolute left-1 rounded-md font-bold text-white shadow ${small ? "top-4 px-1 text-[8px]" : "top-7 px-1.5 py-0.5 text-[10px]"} ${
+          className={`absolute left-1 rounded-md font-bold text-white shadow ${video ? "top-1" : small ? "top-4" : "top-7"} ${small ? "px-1 text-[8px]" : "px-1.5 py-0.5 text-[10px]"} ${
             revive?.status === "saved" ? (revive.target === "device" ? "bg-sky-600/95" : "bg-emerald-600/95") : item.dead ? "bg-neutral-700/95" : "bg-amber-500/95"
           }`}
         >
@@ -3120,21 +3286,22 @@ function Thumb({
           NEW
         </span>
       )}
+      {/* 種類の印は画像にだけ付ける（ほとんどが動画なので、動画は右下の長さでわかる） */}
+      {!video && (
       <span
-        className={`absolute left-1 top-1 rounded-md font-bold text-white shadow ${
-          small ? "px-1 text-[8px]" : "px-1.5 py-0.5 text-[10px]"
-        } ${video ? "bg-red-500/90" : "bg-sky-500/90"}`}
+        className={`absolute left-1 top-1 rounded-md bg-sky-500/90 font-bold text-white shadow ${small ? "px-1 text-[8px]" : "px-1.5 py-0.5 text-[10px]"}`}
       >
-        {small ? (video ? "🎬" : "🖼") : video ? "🎬 動画" : "🖼 画像"}
+        {small ? "🖼" : "🖼 画像"}
       </span>
+      )}
       {alive && (
         <span
           title={`リンクが生きていることを ${agoLabel(clock - (item.checked as number))} に確かめました`}
-          className={`absolute right-1 rounded-md bg-emerald-600/90 font-bold text-white shadow ${isNew ? (small ? "top-4" : "top-7") : "top-1"} ${
-            small ? "px-1 text-[8px]" : "px-1.5 py-0.5 text-[10px]"
+          className={`absolute right-1.5 ${isNew ? (small ? "top-4" : "top-7") : "top-1.5"} ${
+            large ? "rounded-md bg-emerald-600/90 px-1.5 py-0.5 text-[10px] font-bold text-white shadow" : "h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-black/30"
           }`}
         >
-          {small || !large ? "🟢" : `🟢 ${agoLabel(clock - (item.checked as number))}`}
+          {large ? `● ${agoLabel(clock - (item.checked as number))}` : ""}
         </span>
       )}
       {((item.format && !small) || item.downloads !== undefined || (size && !small)) && (
