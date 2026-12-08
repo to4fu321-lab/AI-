@@ -7,10 +7,6 @@
     {
       "path": "/api/cron/thumbs-patrol",
       "schedule": "*/15 * * * *"
-    },
-    {
-      "path": "/api/cron/migrate-scan",
-      "schedule": "*/15 * * * *"
     }
   ],
   "ignoreCommand": "bash scripts/vercel-ignore-build.sh"

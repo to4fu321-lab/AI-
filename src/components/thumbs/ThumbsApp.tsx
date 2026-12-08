@@ -418,6 +418,13 @@ function fileExt(url: string): string {
   }
 }
 
+/**
+ * 💰 節約モード（この端末で覚える）。サーバーを通すと転送代がかかる再生を、元の場所で開く：
+ * Gofile の動画（合言葉が要るので、アプリの中ではサーバー経由でしか再生できない）は Gofile のページで、
+ * ドライブに保存した動画は Google ドライブで開く
+ */
+const THRIFTY_KEY = "thumbs:thrifty";
+
 /** 確かめてからこの時間がたったものは、確かめ直してから表示する（期限付きの URL が切れることがあるため） */
 const CHECK_FRESH_MS = 24 * 60 * 60 * 1000;
 
@@ -4000,6 +4007,36 @@ function Viewer({
     };
   }, [go, onClose]);
 
+  // 💰 節約モード
+  const [thrifty, setThrifty] = useState(() => {
+    try {
+      return localStorage.getItem(THRIFTY_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleThrifty = () => {
+    const next = !thrifty;
+    setThrifty(next);
+    try {
+      localStorage.setItem(THRIFTY_KEY, next ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  };
+  /** 節約モードでも、この動画だけはアプリの中で再生する（押したとき） */
+  const [playHere, setPlayHere] = useState<string | null>(null);
+  const savedDriveId = saved ? (row?.driveId ?? null) : null;
+  /** 節約モードで、元の場所で開くもの */
+  const thriftyOpen: { href: string; label: string; why: string } | null =
+    !thrifty || playHere === item.id || item.dead
+      ? null
+      : savedDriveId
+        ? { href: `https://drive.google.com/file/d/${encodeURIComponent(savedDriveId)}/view`, label: "📂 Google ドライブで開く", why: "ドライブに保存した動画" }
+        : !saved && item.kind === "video" && item.cookie && isGofile(item)
+          ? { href: item.pageUrl, label: "🌐 Gofile で開く", why: "Gofile の動画" }
+          : null;
+
   const direct = item.src;
   const src = useProxy ? proxyUrl(item) : direct;
   const canDownload = item.kind !== "embed" && !isHls(item);
@@ -4073,7 +4110,23 @@ function Viewer({
   }, [item, onBroken]);
 
   let body: React.ReactNode;
-  if (saved) {
+  if (thriftyOpen) {
+    body = (
+      <div key={`thrifty-${item.id}`} className="max-w-sm space-y-3 rounded-xl bg-white/5 p-4 text-center text-sm">
+        {item.thumb && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={item.thumb} alt="" referrerPolicy="no-referrer" className="mx-auto max-h-56 rounded-lg" />
+        )}
+        <p className="text-xs opacity-70">💰 節約モード：{thriftyOpen.why}は、サーバーを通さず元の場所で開きます（転送代がかかりません）</p>
+        <a href={thriftyOpen.href} target="_blank" rel="noopener noreferrer" className="block w-full rounded-full bg-sky-600 py-2.5 text-sm font-bold text-white">
+          {thriftyOpen.label}
+        </a>
+        <button type="button" onClick={() => setPlayHere(item.id)} className="w-full rounded-full bg-white/10 py-2 text-xs font-semibold">
+          ▶ 今回だけアプリの中で再生（サーバー経由）
+        </button>
+      </div>
+    );
+  } else if (saved) {
     // 「復活したら保存」でサーバーに保存した動画（元のリンクが切れていても見られる）
     body = (
       <video key={`saved-${item.id}`} src={savedUrl(saved)} poster={item.thumb} controls autoPlay playsInline className="max-h-full max-w-full rounded-lg bg-black" />
@@ -4165,6 +4218,14 @@ function Viewer({
           {item.duration ? ` ・ ${formatDuration(item.duration)}` : ""}
           {sizeOf(item) ? ` ・ ${shortSize(sizeOf(item)!)}` : ""}
         </span>
+        <button
+          type="button"
+          onClick={toggleThrifty}
+          title="Gofile の動画・ドライブに保存した動画を、サーバーを通さず元の場所で開く（転送代の節約）"
+          className={`rounded-full px-2 py-1 font-semibold ${thrifty ? "bg-amber-400 text-black" : "bg-white/10 opacity-70"}`}
+        >
+          💰 節約{thrifty ? "中" : ""}
+        </button>
         <span className="opacity-60">
           {index + 1} / {items.length}
         </span>
