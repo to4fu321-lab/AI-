@@ -156,17 +156,17 @@ export async function driveTarget(): Promise<{ refresh: string; folderId: string
 }
 
 /**
- * 流れてくる動画を、ドライブに少しずつ送って保存する（再開できるアップロード）。
- * ファイルの番号を返す
+ * ドライブに「再開できるアップロード」の受付を作る（中身はまだ送らない）。
+ * 送り先（session）と、送るときに名乗る合言葉（1 時間で切れる）を返す。
+ * Google Apps Script に中身を送ってもらうとき（Vercel を通さない保存）にも使う
  */
-export async function uploadToDrive(
+export async function startDriveUpload(
   target: { refresh: string; folderId: string },
   name: string,
   type: string,
-  body: ReadableStream<Uint8Array>,
   total: number | undefined,
-  signal: AbortSignal,
-): Promise<{ id: string; size: number }> {
+  signal?: AbortSignal,
+): Promise<{ token: string; session: string }> {
   const token = await accessToken(target.refresh);
   const start = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size", {
     method: "POST",
@@ -181,6 +181,22 @@ export async function uploadToDrive(
   });
   const session = start.headers.get("location");
   if (!start.ok || !session) throw new Error(`Google ドライブが保存を受け付けませんでした（HTTP ${start.status}）`);
+  return { token, session };
+}
+
+/**
+ * 流れてくる動画を、ドライブに少しずつ送って保存する（再開できるアップロード）。
+ * ファイルの番号を返す
+ */
+export async function uploadToDrive(
+  target: { refresh: string; folderId: string },
+  name: string,
+  type: string,
+  body: ReadableStream<Uint8Array>,
+  total: number | undefined,
+  signal: AbortSignal,
+): Promise<{ id: string; size: number }> {
+  const { token, session } = await startDriveUpload(target, name, type, total, signal);
 
   const reader = body.getReader();
   let buffered: Uint8Array[] = [];

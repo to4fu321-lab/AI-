@@ -12,6 +12,7 @@ import { reviveKeyOf } from "@/lib/thumbs/reviveKey";
 import { codecName, codecProbes, readMediaInfo } from "@/lib/thumbs/mp4Info";
 import { pageCollectBookmarklet, xGofileBookmarklet, xGofileSearchUrl, xVideoSearchUrl } from "./gofileBookmarklet";
 import { findGofileIds } from "@/lib/thumbs/gofileText";
+import { SaverPanel } from "./SaverPanel";
 import { Library, MAX_HISTORY, MAX_SITES, type CrawlSettings, type HistoryEntry, type SavedSite } from "./Library";
 
 /** 一覧の 1 件。どの入力 URL（ジョブ）から見つかったかを覚えておく */
@@ -2135,6 +2136,7 @@ export function ThumbsApp() {
             )}
             {serverPatrol && <PushToggle />}
             {serverPatrol && <AutoSavePanel driveOn={!!drive?.connected} />}
+            {serverPatrol && <SaverPanel driveOn={!!drive?.connected} />}
             {knownCount > 0 && (
               <span className="flex items-center gap-2 text-[11px] text-neutral-400">
                 読んだ Gofile フォルダ {knownCount} 件を覚えています（次からは聞きません・3 日で忘れます）

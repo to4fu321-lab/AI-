@@ -3,6 +3,7 @@ import { autoCountToday, loadAutoSave, parseAutoSave, storeAutoSave } from "@/li
 import { reviveConfigured } from "@/lib/thumbs/revive";
 import { db, dbConfigured } from "@/lib/thumbs/db";
 import { runPatrol } from "@/lib/thumbs/patrol";
+import { saverKey, saverStatus } from "@/lib/thumbs/saver";
 
 /**
  * サーバー側の自動巡回の設定と、たまった結果の受け渡し。
@@ -10,6 +11,7 @@ import { runPatrol } from "@/lib/thumbs/patrol";
  *   POST { op: "add", site: { url, settings }, intervalMin } … 登録サイト（☆）を 1 つ足す
  *   POST { op: "remove", url } … 登録サイトを 1 つ外す（外した記録を残す）
  *   POST { intervalMin, exclude } … 巡回の間隔と除外リストを保存
+ *   POST { saver: "key" | "rotate" } … 無料の保存係（Google Apps Script）の合言葉（rotate は作り直し）
  *   POST { autoSave } … 自動保存（巡回で新しく見つけた動画を、決めた時間帯に自動で保存）の設定
  *   POST { sites, intervalMin, exclude } … 古い画面からの一覧（足すだけ。外した記録のあるサイトは足さない）
  *
@@ -72,6 +74,7 @@ export async function GET(request: Request) {
       autoSave: await loadAutoSave(),
       autoToday: await autoCountToday(),
       saveTarget: reviveConfigured(),
+      saver: await saverStatus(),
       removed: Object.keys(removed),
       sites: sites.rows.map((r) => ({ url: r.url, settings: r.settings ?? {}, intervalMin: r.interval_min, lastRun: r.last_run ? Math.round(Number(r.last_run)) : null, lastFound: r.last_found, lastNote: r.last_note })),
       items: items.rows.map((r) => ({ id: r.id, siteUrl: r.site_url, kind: r.kind, data: r.data, foundAt: Math.round(Number(r.found_at)) })),
@@ -95,6 +98,7 @@ export async function POST(request: Request) {
     exclude?: unknown;
     gofileToken?: unknown;
     autoSave?: unknown;
+    saver?: unknown;
   };
   try {
     body = await request.json();
@@ -104,6 +108,7 @@ export async function POST(request: Request) {
   try {
     const pool = await db();
     if (!pool) return Response.json({ configured: false });
+    if (body.saver === "key" || body.saver === "rotate") return Response.json({ key: await saverKey(body.saver === "rotate") });
     // run: true は今すぐ全部、"due" は時刻になったものだけ（画面を開いている間は、画面が時刻を見て頼む）
     if (body.run === true || body.run === "due") return Response.json({ configured: true, ...(await runPatrol((maxDuration - 30) * 1000, body.run === true)) });
 

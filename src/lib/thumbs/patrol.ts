@@ -1,4 +1,5 @@
 import "server-only";
+import { saverActive } from "./saver";
 import { crawl } from "./crawl";
 import { db } from "./db";
 import { thumbsLog } from "./safeFetch";
@@ -175,7 +176,9 @@ export async function runPatrol(budgetMs: number, force = false): Promise<{ ran:
   // 自動保存の予約は、決めた時間帯（夜中など）のときだけ保存する
   const left = budgetMs - (Date.now() - started);
   if (left > 40000) {
-    const r = await saveFound(left - 20000, { skipAuto: !autoSave || !inWindow(autoSave) }).catch(() => ({ saved: 0, failed: 0 }));
+    // 無料の保存係（Google Apps Script）が動いていれば、そちらが運ぶ（Vercel は、そちらで読めなかったものだけ）
+    const gasOnly = await saverActive().catch(() => false);
+    const r = await saveFound(left - 20000, { skipAuto: !autoSave || !inWindow(autoSave), gasOnly }).catch(() => ({ saved: 0, failed: 0 }));
     if (r.saved || r.failed || revived) thumbsLog(`revive 見つけた ${revived} 件・保存 ${r.saved} 件・失敗 ${r.failed} 件`);
   }
   // 2 週間たったものは捨てる（画面が受け取り済みのはずなので）
