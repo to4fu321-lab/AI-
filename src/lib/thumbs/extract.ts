@@ -1,6 +1,7 @@
 import type { MediaItem } from "./types";
 import { parseClock, parseIsoDuration } from "./duration";
-import { hostedFile } from "./filehost";
+import { FILE_SHARE_RE, hostedFile, isSharePage, shareFiles } from "./filehost";
+export { FILE_SHARE_RE };
 import { isAdUrl } from "./adblock";
 import { findGofileIds } from "./gofileText";
 import { findTweetIds, gifVideoFromThumb, isTwitterVideoThumb, tweetIdInUrl, tweetIdOf } from "./twitter";
@@ -457,7 +458,6 @@ export function isJunkLink(url: string, text?: string): boolean {
 }
 
 /** 文中のファイル置き場の共有リンク（pixeldrain・Google ドライブ・Dropbox・catbox） */
-export const FILE_SHARE_RE = /https?:\/\/(?:www\.)?(?:pixeldrain\.com\/[ul]\/\w{6,20}|drive\.google\.com\/file\/d\/[\w-]{20,}|drive\.google\.com\/drive\/folders\/[\w-]{20,}|dropbox\.com\/(?:s|scl\/fi)\/[^\s\"'<>\\]{6,200}|files\.catbox\.moe\/\w+\.\w{2,4})/gi;
 
 /** 動画を再生するボタン・リンクらしい文字 */
 const PLAY_TEXT_RE = /動画を再生|再生する|^\s*再生\s*$|動画を見る|play video|watch video|^\s*play\s*$/i;
@@ -965,10 +965,13 @@ export function extractFromHtml(html: string, pageUrl: string): Extracted {
   let shares = 0;
   for (const m of html.replace(/\\\//g, "/").matchAll(FILE_SHARE_RE)) {
     if (shares++ >= 100) break;
-    const url = decodeEntities(m[0]);
-    if (/pixeldrain\.com\/l\/|\/drive\/folders\//i.test(url)) addLink(url, 5);
-    else addEmbed(url);
+    const url = decodeEntities(m[0]).replace(/[.,)]+$/, "");
+    // フォルダ・リスト・共有ページ（ギガファイル便・firestorage など）は、読んで中のファイルを探す
+    if (isSharePage(url)) addLink(url, 5);
+    else if (!addEmbed(url) && /\.(?:mp4|m4v|mov|webm|mkv)$/i.test(url)) add({ kind: "video", src: url, format: formatOf(url, "video"), unverified: true });
   }
+  // 置き場の共有ページそのものなら、そのサービスの決まった形のファイルの URL を拾う（ギガファイル便の download.php など）
+  for (const src of shareFiles(html, pageUrl)) add({ kind: "video", src, title: pageTitle, unverified: true, guess: !/\.(?:mp4|m4v|mov|webm|mkv)(?:$|\?)/i.test(src) });
   // X の動画のサムネイルは画像としては出さない（動画の表紙なので）。GIF アニメは表紙の名前から動画がわかる
   for (const m of [...found.values()]) {
     if (m.kind !== "image" || !isTwitterVideoThumb(m.src)) continue;

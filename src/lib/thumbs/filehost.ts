@@ -127,3 +127,78 @@ export function folderListPage(raw: string): string | null {
   }
   return null;
 }
+
+/**
+ * 文中に書かれたファイル置き場の共有リンク（リンクになっていなくても拾う）。
+ * pixeldrain・Google ドライブ・Dropbox・catbox・ギガファイル便・firestorage・Smash・storage.to・YourImageShare
+ */
+export const FILE_SHARE_RE =
+  /https?:\/\/(?:www\.)?(?:pixeldrain\.com\/[ul]\/\w{6,20}|drive\.google\.com\/file\/d\/[\w-]{20,}|drive\.google\.com\/drive\/folders\/[\w-]{20,}|dropbox\.com\/(?:s|scl\/fi)\/[^\s"'<>\\]{6,200}|(?:files|litter)\.catbox\.moe\/[\w-]+\.\w{2,4}|catbox\.moe\/c\/\w{4,12}|\d{1,3}\.gigafile\.nu\/\d{4}-[0-9a-z]{10,}|firestorage\.jp\/download\/[0-9a-f]{16,}|fromsmash\.com\/[\w~-]{6,40}|storage\.to\/[\w/-]{4,80}|yourimageshare\.com\/[\w/.-]{4,120})/gi;
+
+/**
+ * 決まった直リンクの形がなく、「共有ページ」を読んで中のファイルを探す置き場（ホスト → 一覧に出す名前）。
+ * ギガファイル便・firestorage・Smash・storage.to・YourImageShare・catbox（アルバム・litterbox も）
+ */
+const SHARE_PAGE_HOSTS: [RegExp, string][] = [
+  [/(?:^|\.)gigafile\.nu$/, "ギガファイル便"],
+  [/(?:^|\.)firestorage\.jp$/, "firestorage"],
+  [/(?:^|\.)fromsmash\.com$/, "Smash"],
+  [/(?:^|\.)storage\.to$/, "storage.to"],
+  [/(?:^|\.)yourimageshare\.com$/, "YourImageShare"],
+  [/(?:^|\.)catbox\.moe$/, "catbox"],
+];
+
+/** 共有ページを読む置き場の URL なら、その名前（違えば null） */
+export function shareService(raw: string | undefined): string | null {
+  if (!raw) return null;
+  let host: string;
+  try {
+    host = new URL(raw).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  for (const [re, name] of SHARE_PAGE_HOSTS) if (re.test(host)) return name;
+  return null;
+}
+
+/** 置き場の「共有ページ」へのリンクか（読んで中のファイルを探すもの。フォルダ・リストも含む） */
+export function isSharePage(raw: string): boolean {
+  if (/^https?:\/\/(?:www\.)?(?:pixeldrain\.com\/l\/|drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/)/i.test(raw)) return true;
+  // catbox のファイルそのもの（files・litter）はページではない
+  if (/^https?:\/\/(?:files|litter)\.catbox\.moe\//i.test(raw)) return false;
+  return !!shareService(raw);
+}
+
+/**
+ * 置き場の共有ページの HTML から、ファイルそのものの URL を拾う（そのサービスの決まった形のもの）。
+ * - ギガファイル便：ページの URL・ページ内の「1231-abc…」の番号 → download.php?file=番号
+ *   （ページを開いたときにもらう Cookie がないとファイルを渡さないので、読むときは Cookie も持ち回る）
+ * - それ以外：ページ内に書かれた、そのサービスの中の動画ファイルらしい URL
+ */
+export function shareFiles(html: string, pageUrl: string): string[] {
+  const service = shareService(pageUrl);
+  if (!service) return [];
+  const out = new Set<string>();
+  let u: URL;
+  try {
+    u = new URL(pageUrl);
+  } catch {
+    return [];
+  }
+  const text = html.replace(/\\\//g, "/").replace(/&amp;/g, "&");
+  if (service === "ギガファイル便") {
+    const ids = new Set<string>();
+    const own = /^\/(\d{4}-[0-9a-z]{10,})/i.exec(u.pathname)?.[1];
+    if (own) ids.add(own);
+    for (const m of text.matchAll(/download\.php\?file=(\d{4}-[0-9a-z]{10,})/gi)) ids.add(m[1]);
+    // まとめたファイル（1 つのページに何個もある）は、ページ内の番号として書かれている
+    for (const m of text.matchAll(/["'](\d{4}-[0-9a-z]{20,})["']/gi)) ids.add(m[1]);
+    for (const id of [...ids].slice(0, 50)) out.add(`${u.origin}/download.php?file=${id}`);
+    return [...out];
+  }
+  const re = /https?:\/\/[\w.-]+\/[^\s"'<>()]{1,300}?\.(?:mp4|m4v|mov|webm|mkv|avi|wmv|flv|ts|m3u8)(?:\?[^\s"'<>()]{0,300})?(?=["'\s<>()]|$)/gi;
+  for (const m of text.matchAll(re)) {
+    if (shareService(m[0]) === service && out.size < 50) out.add(m[0]);
+  }
+  return [...out];
+}

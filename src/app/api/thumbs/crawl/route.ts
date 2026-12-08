@@ -91,7 +91,7 @@ export async function POST(request: Request) {
       ? body.knownTweets.filter((t): t is string => typeof t === "string" && /^\d{8,20}$/.test(t)).slice(0, 5000)
       : [],
     rootHtml: typeof body.html === "string" && body.html.length > 50 ? body.html.slice(0, 3_000_000) : undefined,
-    skipHosts: Array.isArray(body.skipHosts) ? body.skipHosts.filter((h): h is string => typeof h === "string" && h.length < 30).slice(0, 10) : [],
+    skipHosts: Array.isArray(body.skipHosts) ? body.skipHosts.filter((h): h is string => typeof h === "string" && h.length < 30).slice(0, 20) : [],
     gofileToken: typeof body.gofileToken === "string" && /^[A-Za-z0-9]{10,128}$/.test(body.gofileToken.trim()) ? body.gofileToken.trim() : undefined,
   };
   const resume = parseResume(body.resume);

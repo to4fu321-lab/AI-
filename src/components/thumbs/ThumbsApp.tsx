@@ -223,7 +223,7 @@ const PANELS: [Panel, string][] = [
 /** 「探す」で使わない置き場・検索先の保存場所 */
 const HUNT_OFF_KEY = "thumbs:huntoff:v1";
 /** 「ファイル置き場を探す」で探す置き場 */
-const HUNT_HOSTS = ["Gofile", "pixeldrain", "Google ドライブ", "Dropbox", "catbox"];
+const HUNT_HOSTS = ["Gofile", "pixeldrain", "Google ドライブ", "Dropbox", "catbox", "ギガファイル便", "firestorage", "Smash", "storage.to", "YourImageShare"];
 /** 「探す」で使う検索先（id と画面に出す名前） */
 const HUNT_ENGINES: [string, string][] = [
   ["x", "X の投稿（Yahoo! リアルタイム）"],
@@ -1448,7 +1448,7 @@ export function ThumbsApp() {
       ["Gofile", `https://search.naver.com/search.naver?query=${q(`"gofile.io/d/" ${kw}`)}`],
       ["Gofile", `https://search.seznam.cz/?q=${q(`"gofile.io/d/" ${kw}`)}`],
       ["Gofile", `https://www.sogou.com/web?query=${q(`"gofile.io/d/" ${kw}`)}`],
-      // Gofile 以外のファイル置き場（pixeldrain・Google ドライブ・Dropbox・catbox）の共有リンク
+      // Gofile 以外のファイル置き場（pixeldrain・Google ドライブ・Dropbox・catbox・ギガファイル便など）の共有リンク
       ["pixeldrain", `https://search.yahoo.co.jp/realtime/search?p=${q(`pixeldrain.com ${kw}`)}`],
       ["pixeldrain", `https://search.yahoo.co.jp/search?p=${q(`"pixeldrain.com/u/" ${kw}`)}`],
       ["pixeldrain", `https://www.bing.com/search?q=${q(`"pixeldrain.com/l/" ${kw}`)}`],
@@ -1456,6 +1456,21 @@ export function ThumbsApp() {
       ["Google ドライブ", `https://search.yahoo.co.jp/search?p=${q(`"drive.google.com/file/d/" 動画 ${kw}`)}`],
       ["Dropbox", `https://search.yahoo.co.jp/realtime/search?p=${q(`dropbox.com 動画 ${kw}`)}`],
       ["catbox", `https://search.yahoo.co.jp/search?p=${q(`"files.catbox.moe" mp4 ${kw}`)}`],
+      ["catbox", `https://search.yahoo.co.jp/realtime/search?p=${q(`catbox.moe ${kw}`)}`],
+      ["catbox", `https://www.bing.com/search?q=${q(`"catbox.moe/c/" ${kw}`)}`],
+      // ギガファイル便（日本でいちばん使われている。X では「ギガファイル」「ギガファイル便」と書かれることも多い）
+      ["ギガファイル便", `https://search.yahoo.co.jp/realtime/search?p=${q(`gigafile.nu ${kw}`)}`],
+      ["ギガファイル便", `https://search.yahoo.co.jp/realtime/search?p=${q(`ギガファイル ${kw || "動画"}`)}`],
+      ["ギガファイル便", `https://search.yahoo.co.jp/search?p=${q(`"gigafile.nu" 動画 ${kw}`)}`],
+      ["ギガファイル便", `https://find.5ch.net/search?q=${q(`gigafile ${kw}`)}`],
+      ["firestorage", `https://search.yahoo.co.jp/realtime/search?p=${q(`firestorage.jp ${kw}`)}`],
+      ["firestorage", `https://search.yahoo.co.jp/search?p=${q(`"firestorage.jp/download" ${kw}`)}`],
+      ["Smash", `https://search.yahoo.co.jp/realtime/search?p=${q(`fromsmash.com ${kw}`)}`],
+      ["Smash", `https://www.bing.com/search?q=${q(`"fromsmash.com" ${kw}`)}`],
+      ["storage.to", `https://search.yahoo.co.jp/realtime/search?p=${q(`storage.to ${kw}`)}`],
+      ["storage.to", `https://www.bing.com/search?q=${q(`"storage.to" video ${kw}`)}`],
+      ["YourImageShare", `https://search.yahoo.co.jp/realtime/search?p=${q(`yourimageshare ${kw}`)}`],
+      ["YourImageShare", `https://www.bing.com/search?q=${q(`"yourimageshare.com" ${kw}`)}`],
     ];
     // 設定で外した置き場・検索先は使わない
     const urls = all.filter(([host, u]) => !huntOff.includes(host) && !huntOff.includes(engineOf(u))).map(([, u]) => u);
@@ -2374,7 +2389,7 @@ export function ThumbsApp() {
             <button
               type="button"
               onClick={startHunt}
-              title="X の投稿・掲示板・まとめサイトを検索して、動画の置き場（Gofile・pixeldrain・Google ドライブ・Dropbox・catbox）の共有リンクの中身を集めます（時間がかかります）"
+              title="X の投稿・掲示板・まとめサイトを検索して、動画の置き場（Gofile・pixeldrain・Google ドライブ・Dropbox・catbox・ギガファイル便・firestorage・Smash・storage.to・YourImageShare）の共有リンクの中身を集めます（時間がかかります）"
               className="shrink-0 rounded-full bg-sky-500 px-4 py-2 text-xs font-bold text-white shadow-sm active:scale-95"
             >
               🔎 ファイル置き場を探す

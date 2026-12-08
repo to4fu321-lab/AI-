@@ -108,7 +108,7 @@ export interface CrawlOptions {
   hunt?: boolean;
   /** Gofile 探し：Gofile のリンクの中身だけを集める（ほかの動画・読めなかったページのタイルは出さない） */
   gofileOnly?: boolean;
-  /** ファイル置き場を探すとき、集めない置き場（Gofile・pixeldrain・Google ドライブ・Dropbox・catbox のうち、設定で外したもの） */
+  /** ファイル置き場を探すとき、集めない置き場（Gofile・pixeldrain・Google ドライブ・Dropbox・catbox・ギガファイル便などのうち、設定で外したもの） */
   skipHosts?: string[];
   /** 前に読んだ Gofile のフォルダの番号（画面が覚えているもの）。もう一度は聞かない（Gofile への問い合わせを減らす） */
   knownGofile?: string[];

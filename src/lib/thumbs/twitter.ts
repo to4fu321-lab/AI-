@@ -12,6 +12,7 @@
  */
 
 import { findGofileIds } from "./gofileText";
+import { FILE_SHARE_RE } from "./filehost";
 
 /** 投稿の URL から番号を取り出す（投稿の URL でなければ null） */
 export function tweetIdOf(raw: string): string | null {
@@ -174,8 +175,6 @@ type Fetcher = (url: string, signal: AbortSignal) => Promise<Record<string, unkn
 const gofileInTweet = new Map<string, string[]>();
 
 const sharesInTweet = new Map<string, string[]>();
-const SHARE_RE =
-  /https?:\/\/(?:www\.)?(?:pixeldrain\.com\/[ul]\/\w{6,20}|drive\.google\.com\/file\/d\/[\w-]{20,}|drive\.google\.com\/drive\/folders\/[\w-]{20,}|dropbox\.com\/(?:s|scl\/fi)\/[^\s"'<>\\]{6,200}|files\.catbox\.moe\/\w+\.\w{2,4})/gi;
 
 /** その投稿の文にあった、ファイル置き場の共有リンク（tweetVideos で読んだ後に使う） */
 export function tweetShareUrls(id: string): string[] {
@@ -191,9 +190,9 @@ export function tweetGofileIds(id: string): string[] {
 function rememberGofile(id: string, json: unknown) {
   const ids = new Set<string>();
   for (const id of findGofileIds(JSON.stringify(json), 20)) ids.add(id);
-  // ほかのファイル置き場（pixeldrain・Google ドライブ・Dropbox・catbox）の共有リンクも覚える
+  // ほかのファイル置き場（pixeldrain・Google ドライブ・Dropbox・catbox・ギガファイル便など）の共有リンクも覚える
   const shares = new Set<string>();
-  for (const m of JSON.stringify(json).replace(/\\\//g, "/").matchAll(SHARE_RE)) shares.add(m[0]);
+  for (const m of JSON.stringify(json).replace(/\\\//g, "/").matchAll(FILE_SHARE_RE)) shares.add(m[0]);
   if (shares.size) sharesInTweet.set(id, [...shares].slice(0, 20));
   if (sharesInTweet.size > 5000) sharesInTweet.delete(sharesInTweet.keys().next().value!);
   if (!ids.size) return;
