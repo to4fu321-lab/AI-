@@ -41,22 +41,6 @@ export interface AppEntry {
 
 export const APPS: AppEntry[] = [
   {
-    slug: "migrate",
-    href: "/migrate",
-    name: "アカウント引っ越し",
-    emoji: "📬",
-    description: "Gmail から登録済みのサービスを洗い出し、ログインページを開いて、新しいメールアドレスへの変更を 1 件ずつ進めます。",
-    tags: ["メール", "ツール"],
-    addedAt: "2026-11-25",
-    color: "from-emerald-500 to-teal-400",
-    access: "private",
-    // AI 秘書から呼ぶ MCP の入口（/api/mcp/migrate）は、わざとこの鍵の外に置く（AI 秘書は画面のパスワードを入れられない）。
-    // そのかわり、利用者が画面で作った鍵（Authorization: Bearer mgk_...）か、OAuth の合言葉を入口で必ず確かめる。
-    // OAuth の入口（/api/mcp/migrate/oauth/...）と案内（/.well-known/oauth-...）も鍵の外。利用者が許可する画面（/migrate/authorize）は鍵の内側
-    paths: ["/migrate", "/api/migrate"],
-    status: "beta",
-  },
-  {
     slug: "autopost",
     href: "/autopost",
     name: "動画オート投稿",

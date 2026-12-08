@@ -20,9 +20,9 @@ import type { MediaItem } from "./types";
  */
 
 /** 1 本あたりの大きさの上限（これより大きい動画は保存しない） */
-const MAX_BYTES = 2 * 1024 * 1024 * 1024;
+export const MAX_BYTES = 2 * 1024 * 1024 * 1024;
 /** 保存中のまま止まった（時間切れで落ちた）ものを、保存待ちに戻すまでの時間 */
-const STUCK_MS = 15 * 60 * 1000;
+export const STUCK_MS = 15 * 60 * 1000;
 
 export function reviveConfigured(): boolean {
   return blobConfigured() || driveConfigured();
@@ -58,7 +58,7 @@ export const isPrint = isReviveKey;
 /** 保管場所での名前（指紋の「:」などは使えないので置き換える） */
 const pathOf = (fp: string, ext: string) => `revive/${fp.replace(/[^a-z0-9]/gi, "_")}.${ext}`;
 
-const EXT_BY_TYPE: Record<string, string> = {
+export const EXT_BY_TYPE: Record<string, string> = {
   "video/mp4": "mp4",
   "video/quicktime": "mov",
   "video/webm": "webm",
@@ -269,7 +269,32 @@ export async function noticeFound(items: MediaItem[], watched: Watched): Promise
 }
 
 /** 見つけた動画を、時間の許すかぎり Blob に保存する */
-export async function saveFound(budgetMs: number, opts: { skipAuto?: boolean } = {}): Promise<{ saved: number; failed: number }> {
+/** ドライブに付けるファイル名（題名から。使えない文字は _ に） */
+export function driveName(title: string | null | undefined, fp: string, type: string): string {
+  const base = (title || fp).replace(/\.[a-z0-9]{2,5}$/i, "");
+  return `${base.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0, 100)}.${EXT_BY_TYPE[type] ?? "mp4"}`;
+}
+
+/** 保存できたことをまとめて知らせる（📱 本体用・🌙 自動保存） */
+export async function notifySaved(forDevice: string[], autoSaved: number): Promise<void> {
+  if (autoSaved) {
+    await pushAll({ title: `🌙 自動保存 ${autoSaved} 本`, body: "巡回で見つけた新しい動画を、元の画質のまま保存しました", tag: "thumbs-auto" }).catch(() => 0);
+  }
+  // 本体に保存したい動画がそろったら知らせる（リンクがまた切れる前に、本体へ移してもらう）
+  if (forDevice.length) {
+    await pushAll({
+      title: `📱 本体用の動画 ${forDevice.length} 本を一時保存しました`,
+      body: `アプリを開いて「本体に保存」してください：${forDevice.join("・")}`.slice(0, 180),
+      tag: "thumbs-device",
+    }).catch(() => 0);
+  }
+}
+
+/**
+ * 保存待ちの動画を、Vercel のサーバーで保存する。
+ * gasOnly：Google Apps Script（無料の保存係）が動いているときは、そちらで保存できなかったもの（印 "gas:"）だけを引き受ける
+ */
+export async function saveFound(budgetMs: number, opts: { skipAuto?: boolean; gasOnly?: boolean } = {}): Promise<{ saved: number; failed: number }> {
   if (!reviveConfigured()) return { saved: 0, failed: 0 };
   const pool = await db().catch(() => null);
   if (!pool) return { saved: 0, failed: 0 };
@@ -292,9 +317,10 @@ export async function saveFound(budgetMs: number, opts: { skipAuto?: boolean } =
       await pool.query<{ fp: string; found_src: string; found_referer: string | null; found_cookie: string | null; title: string | null; tries: number; target: string | null; auto: boolean }>(
         `update thumbs_revive set status = 'saving', updated_at = now(), tries = tries + 1
          where fp = (select fp from thumbs_revive where status = 'found' and not (fp = any($1)) and not ($2 and auto)
+                       and (not $3 or coalesce(note, '') like 'gas:%')
                      order by auto asc, found_at asc limit 1 for update skip locked)
          returning fp, found_src, found_referer, found_cookie, title, tries, target, auto`,
-        [tried, !!opts.skipAuto],
+        [tried, !!opts.skipAuto, !!opts.gasOnly],
       )
     ).rows[0];
     if (!row) break;
@@ -317,17 +343,7 @@ export async function saveFound(budgetMs: number, opts: { skipAuto?: boolean } =
       thumbsLog(`revive failed ${row.fp} ${note}`);
     }
   }
-  if (autoSaved) {
-    await pushAll({ title: `🌙 自動保存 ${autoSaved} 本`, body: "巡回で見つけた新しい動画を、元の画質のまま保存しました", tag: "thumbs-auto" }).catch(() => 0);
-  }
-  // 本体に保存したい動画がそろったら知らせる（リンクがまた切れる前に、本体へ移してもらう）
-  if (forDevice.length) {
-    await pushAll({
-      title: `📱 本体用の動画 ${forDevice.length} 本を一時保存しました`,
-      body: `アプリを開いて「本体に保存」してください：${forDevice.join("・")}`.slice(0, 180),
-      tag: "thumbs-device",
-    }).catch(() => 0);
-  }
+  await notifySaved(forDevice, autoSaved);
   return { saved, failed };
 }
 
@@ -404,9 +420,7 @@ async function saveOne(
   // Google ドライブがつながっていれば、ドライブの「サムネ収集（復活保存）」フォルダへ。なければ Vercel Blob（非公開）へ
   const drive = await driveTarget();
   if (drive) {
-    const base = (title || fp).replace(/\.[a-z0-9]{2,5}$/i, "");
-    const name = `${base.replace(/[\\/:*?"<>|\x00-\x1f]/g, "_").slice(0, 100)}.${EXT_BY_TYPE[type] ?? "mp4"}`;
-    const file = await uploadToDrive(drive, name, type, counted, Number.isFinite(total) && total > 0 ? total : undefined, signal);
+    const file = await uploadToDrive(drive, driveName(title, fp, type), type, counted, Number.isFinite(total) && total > 0 ? total : undefined, signal);
     return { path: `drive:${file.id}`, size: file.size || size, type };
   }
   if (opts.driveOnly) {
