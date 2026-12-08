@@ -1642,6 +1642,64 @@ export function ThumbsApp() {
   /** 📱 の印の付いた動画のうち、一時保存できたもの（本体に保存してもらう） */
   const forDevice = useMemo(() => [...revive.values()].filter((r) => r.target === "device" && r.status === "saved"), [revive]);
   const [keepOpen, setKeepOpen] = useState(false);
+
+  // --- 複数選択：サムネイルを長押しで選択モードに。タップで ☑ を付け外しし、まとめて保存・見張り・削除 ---
+  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const press = useRef<{ id: string; x: number; y: number; timer: ReturnType<typeof setTimeout> } | null>(null);
+  /** 長押しで選択したすぐ後のタップ（指を離したときのクリック）は、開かない */
+  const longPressed = useRef(false);
+  const toggleSelect = useCallback((id: string) => {
+    setSelected((s) => {
+      const next = new Set(s ?? []);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+  const cancelPress = () => {
+    if (press.current) clearTimeout(press.current.timer);
+    press.current = null;
+  };
+  const onGridPointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const li = (e.target as HTMLElement).closest<HTMLElement>("li[data-id]");
+    if (!li?.dataset.id) return;
+    cancelPress();
+    const id = li.dataset.id;
+    press.current = {
+      id,
+      x: e.clientX,
+      y: e.clientY,
+      timer: setTimeout(() => firePress(id), 500),
+    };
+  };
+  /** 長押しになった：選択モードにして、その動画に ☑ を付ける */
+  const firePress = (id: string) => {
+    cancelPress();
+    longPressed.current = true;
+    navigator.vibrate?.(30);
+    setSelected((s) => new Set([...(s ?? []), id]));
+  };
+  const onGridPointerMove = (e: React.PointerEvent) => {
+    // 指が動いた（スクロール・ピンチ）なら長押しではない
+    if (press.current && Math.hypot(e.clientX - press.current.x, e.clientY - press.current.y) > 10) cancelPress();
+  };
+  /** 選んだ動画・画像（今の一覧の順） */
+  const selectedItems = useMemo(() => (selected ? items.filter((i) => selected.has(i.id)) : []), [items, selected]);
+  /** 📱 本体に綺麗に保存したい印を、まとめて付ける */
+  const markDevice = useCallback(
+    async (list: Item[]) => {
+      const videos = list.filter((i) => i.kind === "video" && rkOf(i));
+      const fresh = videos.filter((i) => !revive.get(rkOf(i)!));
+      const had = videos.filter((i) => revive.get(rkOf(i)!));
+      if (fresh.length) await setWatch(fresh, true, "device");
+      for (let at = 0; at < had.length; at += 500) await postRevive({ action: "target", fps: had.slice(at, at + 500).map((i) => rkOf(i)), target: "device" });
+      await loadRevive();
+      return videos.length;
+    },
+    [revive, setWatch, loadRevive],
+  );
+  const [selectNote, setSelectNote] = useState<string | null>(null);
   /** 一覧から消す（保存した動画があるものは、保存した動画も消すか聞く） */
   const removeItems = useCallback(
     async (list: Item[]) => {
@@ -2282,6 +2340,18 @@ export function ThumbsApp() {
           onTouchMove={onGridTouchMove}
           onTouchEnd={onGridTouchEnd}
           onTouchCancel={onGridTouchEnd}
+          onPointerDown={onGridPointerDown}
+          onPointerMove={onGridPointerMove}
+          onPointerUp={cancelPress}
+          onPointerCancel={cancelPress}
+          onPointerLeave={cancelPress}
+          // 長押しで出る端末のメニュー（画像の保存・リンクを開く）を出さない（長押しは選択に使う）
+          // Android などは、長押しで contextmenu が来る。そのときは待たずに長押しとして扱う
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const li = (e.target as HTMLElement).closest<HTMLElement>("li[data-id]");
+            if (press.current && li?.dataset.id === press.current.id) firePress(press.current.id);
+          }}
           // 2 本指のピンチをページの拡大ではなく、一覧の大きさの変更に使う（1 本指のスクロールはそのまま）
           style={{
             gridTemplateColumns: `repeat(auto-fill, minmax(min(${TILE_SIZES[tile]}px, 100%), 1fr))`,
@@ -2290,14 +2360,35 @@ export function ThumbsApp() {
           className={`mt-2 grid ${tile <= 1 ? "gap-1" : "gap-1.5"}`}
         >
           {visible.map((item, index) => (
-            <li key={item.id}>
+            <li key={item.id} data-id={item.id} className="relative [-webkit-touch-callout:none] select-none">
+              {selected && (
+                <span
+                  aria-hidden
+                  className={`pointer-events-none absolute inset-0 z-10 rounded-lg ${selected.has(item.id) ? "bg-fuchsia-500/25 ring-4 ring-fuchsia-500" : "bg-black/10"}`}
+                >
+                  <span
+                    className={`absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-full border-2 text-sm font-bold ${
+                      selected.has(item.id) ? "border-white bg-fuchsia-500 text-white" : "border-white bg-black/30"
+                    }`}
+                  >
+                    {selected.has(item.id) ? "✓" : ""}
+                  </span>
+                </span>
+              )}
               <Thumb
                 item={item}
                 isNew={newSince > 0 && (item.addedAt ?? 0) >= newSince}
                 shape={shape}
                 large={TILE_SIZES[tile] >= 220}
                 small={tile <= 1}
-                onOpen={() => setViewer(index)}
+                onOpen={() => {
+                  if (longPressed.current) {
+                    longPressed.current = false;
+                    return;
+                  }
+                  if (selected) toggleSelect(item.id);
+                  else setViewer(index);
+                }}
                 onBroken={hideItem}
                 onDead={markDead}
                 revive={revive.get(rkOf(item) ?? "")}
@@ -2315,7 +2406,48 @@ export function ThumbsApp() {
           <p className="mt-10 text-center text-sm text-neutral-400">この条件に合うものはありません</p>
         )}
         <LoadMore jobs={jobs} running={running} onMore={resumeJob} />
+        {selected && <div className="h-40" aria-hidden />}
       </main>
+
+      {selected && (
+        <SelectBar
+          count={selected.size}
+          reviveOn={reviveOn}
+          note={selectNote}
+          onAll={() => setSelected(new Set(visible.map((i) => i.id)))}
+          onNone={() => setSelected(new Set())}
+          onClose={() => {
+            setSelected(null);
+            setSelectNote(null);
+          }}
+          onSave={async () => {
+            const live = selectedItems.filter((i) => !i.dead);
+            const dead = selectedItems.filter((i) => i.dead);
+            const saved = await reserveSave(live);
+            const watched = dead.length ? await setWatch(dead, true) : 0;
+            const skipped = selectedItems.length - saved - watched;
+            setSelectNote(
+              `📁 ${saved} 本を保存の予約に入れました${watched ? `・リンク切れ ${watched} 本は 🔔（復活したら保存）` : ""}${
+                skipped > 0 ? `・${skipped} 本は保存済み・保存待ち・画像などのため対象外` : ""
+              }`,
+            );
+          }}
+          onWatch={async () => {
+            const n = await setWatch(selectedItems, true);
+            setSelectNote(`🔔 ${n} 本を見張ります（消えて、上げ直されたら保存）`);
+          }}
+          onDevice={async () => {
+            const n = await markDevice(selectedItems);
+            setSelectNote(`📱 ${n} 本に「復活したら本体に綺麗に保存」の印を付けました`);
+          }}
+          onRemove={async () => {
+            if (!selectedItems.length || !confirm(`選んだ ${selectedItems.length} 件を一覧から消しますか？`)) return;
+            await removeItems(selectedItems);
+            setSelected(new Set());
+            setSelectNote(null);
+          }}
+        />
+      )}
 
       {viewer !== null && (
         <Viewer
@@ -3256,6 +3388,81 @@ function KeepPanel({
       <p className="opacity-70">
         ヒント：並び順を「⬇ 人気順」や「💾 大きい順」にしてから使うと、残す価値の高いものから保存できます。綺麗なまま本体に残したい動画は、開いて「📱 復活したら本体に綺麗に保存したい」を押してください。
       </p>
+    </div>
+  );
+}
+
+/** 複数選択中の操作の帯（画面の下に固定） */
+function SelectBar({
+  count,
+  reviveOn,
+  note,
+  onAll,
+  onNone,
+  onClose,
+  onSave,
+  onWatch,
+  onDevice,
+  onRemove,
+}: {
+  count: number;
+  reviveOn: boolean;
+  note: string | null;
+  onAll: () => void;
+  onNone: () => void;
+  onClose: () => void;
+  onSave: () => Promise<void>;
+  onWatch: () => Promise<void>;
+  onDevice: () => Promise<void>;
+  onRemove: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const run = (f: () => Promise<void>) => async () => {
+    if (busy || !count) return;
+    setBusy(true);
+    await f().catch(() => {});
+    setBusy(false);
+  };
+  const btn = "rounded-full px-3 py-2 text-xs font-bold disabled:opacity-40";
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-40 border-t border-neutral-200 bg-white/95 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2.5 shadow-2xl backdrop-blur dark:border-neutral-800 dark:bg-neutral-950/95">
+      <div className="mx-auto max-w-6xl space-y-2">
+        <div className="flex items-center gap-2 text-xs">
+          <span className="font-bold">☑ {count} 件を選択中</span>
+          <button type="button" onClick={onAll} className="font-semibold text-fuchsia-600 underline">
+            表示中をすべて
+          </button>
+          <button type="button" onClick={onNone} className="font-semibold text-neutral-500 underline">
+            選択を外す
+          </button>
+          <button type="button" onClick={onClose} className="ml-auto rounded-full bg-neutral-200/80 px-3 py-1 font-bold dark:bg-neutral-800">
+            ✕ やめる
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {reviveOn ? (
+            <>
+              <button type="button" disabled={busy || !count} onClick={run(onSave)} className={`${btn} bg-emerald-600 text-white`}>
+                📁 まとめて保存
+              </button>
+              <button type="button" disabled={busy || !count} onClick={run(onWatch)} className={`${btn} bg-amber-500 text-black`}>
+                🔔 見張る
+              </button>
+              <button type="button" disabled={busy || !count} onClick={run(onDevice)} className={`${btn} bg-sky-500 text-black`}>
+                📱 本体用の印
+              </button>
+            </>
+          ) : (
+            <span className="text-[11px] text-neutral-500">保存先（データベース・Google ドライブなど）がないため、保存は使えません</span>
+          )}
+          <button type="button" disabled={busy || !count} onClick={run(onRemove)} className={`${btn} bg-neutral-200 dark:bg-neutral-800`}>
+            🗑 一覧から消す
+          </button>
+        </div>
+        {busy && <p className="text-[11px] text-neutral-500">⏳ 送っています…</p>}
+        {note && !busy && <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">{note}</p>}
+        <p className="text-[10px] text-neutral-400">サムネイルをタップで ☑ を付け外し。保存はサーバーが元の画質のまま順に進めます（画面を閉じても続きます）</p>
+      </div>
     </div>
   );
 }
