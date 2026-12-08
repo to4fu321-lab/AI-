@@ -10,7 +10,8 @@ import { isItemExcluded, MAX_EXCLUDES, normalizeRule } from "@/lib/thumbs/exclud
 import { videoApiUrls } from "@/lib/thumbs/videoApis";
 import { reviveKeyOf } from "@/lib/thumbs/reviveKey";
 import { codecName, codecProbes, readMediaInfo } from "@/lib/thumbs/mp4Info";
-import { pageCollectBookmarklet, xGofileBookmarklet, xGofileSearchUrl, xVideoSearchUrl } from "./gofileBookmarklet";
+import { pageCollectBookmarklet, X_SHARE_HOSTS, xGofileBookmarklet, xGofileSearchUrl, xVideoSearchUrl } from "./gofileBookmarklet";
+import { FILE_SHARE_RE } from "@/lib/thumbs/filehost";
 import { findGofileIds } from "@/lib/thumbs/gofileText";
 import { SaverPanel } from "./SaverPanel";
 import { Library, MAX_HISTORY, MAX_SITES, type CrawlSettings, type HistoryEntry, type SavedSite } from "./Library";
@@ -1054,28 +1055,33 @@ export function ThumbsApp() {
     // 「＋ トークンを足す」の欄に入れて見せる（登録のタブを開く）
     setPanel("library");
   }, []);
-  // --- X の検索結果から集めた Gofile のフォルダを受け取る（#gofile-ids=番号,番号&tco=短縮リンク,…&from=…）。そのフォルダを読む ---
+  // --- X の検索結果から集めた Gofile のフォルダ・置き場の共有リンクを受け取る（#gofile-ids=番号,…&tco=短縮リンク,…&shares=URL URL…&from=…）。その中身を読む ---
   useEffect(() => {
     if (!location.hash.startsWith("#gofile-ids=")) return;
-    const params = new URLSearchParams(location.hash.slice(1).slice(0, 12000));
+    const params = new URLSearchParams(location.hash.slice(1).slice(0, 40000));
     window.history.replaceState(null, "", location.pathname + location.search);
     const ids = (params.get("gofile-ids") ?? "").split(",").filter((x) => /^[\w-]{4,40}$/.test(x)).slice(0, 300);
     // 番号が画面に出ていなかった投稿の短縮リンク（t.co）。サーバーが行き先を調べて、Gofile の番号を拾う
     const tco = (params.get("tco") ?? "").split(",").filter((x) => /^[A-Za-z0-9]{6,15}$/.test(x)).slice(0, 300);
+    // ほかの置き場（ギガファイル便・firestorage・catbox など）の共有リンク。置き場のリンクの形のものだけを使う
+    const shares = (params.get("shares") ?? "")
+      .split(" ")
+      .filter((x) => x.length < 300 && [...x.matchAll(new RegExp(FILE_SHARE_RE.source, "gi"))].some((m) => m[0] === x))
+      .slice(0, 200);
     let from = "https://x.com/search";
     const f = params.get("from") ?? "";
     if (/^https:\/\/(?:x|twitter)\.com\//.test(f)) from = f;
     // 古いブックマークレットは、カードになった投稿のリンクを拾えない（v なし）・画面を自動で動かして X に止められる（v=2）。作り直しを勧める
-    if (params.get("v") !== "3")
+    if (params.get("v") !== "3" && params.get("v") !== "4")
       // eslint-disable-next-line react-hooks/set-state-in-effect -- アドレスの「#」で受け取ったものを、開いたときに 1 回だけ知らせる
       setFormError(
         "古い「X から Gofile を集める」ブックマークを使っています。古いものは画面を自動で動かすため、X に「人間かどうかの確認」を出されやすくなります。「𝕏 で最新の Gofile を探す」の使い方からコードをコピーし直して、ブックマークの URL を入れ替えてください",
       );
-    if (!ids.length && !tco.length) return;
+    if (!ids.length && !tco.length && !shares.length) return;
     // 集めたリンクを並べたページとして渡す（サーバーは X を読みに行かず、このページから Gofile のフォルダだけを読む）
     const html = `<html><body>${ids.map((id) => `<a href="https://gofile.io/d/${id}">https://gofile.io/d/${id}</a>`).join("\n")}\n${tco
       .map((c) => `<a href="https://t.co/${c}">https://t.co/${c}</a>`)
-      .join("\n")}</body></html>`;
+      .join("\n")}\n${shares.map((u) => `<a href="${u.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">${u.replace(/</g, "&lt;")}</a>`).join("\n")}</body></html>`;
     // 保存してあった一覧・設定を読み終えてから始める
     const t = setTimeout(() => {
       void startJobRef.current(
@@ -3467,15 +3473,17 @@ function XHunt({ appOrigin }: { appOrigin: string }) {
   const [mode, setMode] = useState<"gofile" | "video">("gofile");
   const [word, setWord] = useState("");
   const [latest, setLatest] = useState(true);
+  /** 置き場のリンクを探すときの置き場（"" ならすべて） */
+  const [host, setHost] = useState("");
   const code = appOrigin ? xGofileBookmarklet(appOrigin) : "";
   const sel = "rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100";
-  const href = mode === "gofile" ? xGofileSearchUrl(hours || 72) : xVideoSearchUrl(word, hours, latest);
+  const href = mode === "gofile" ? xGofileSearchUrl(hours || 72, host, word) : xVideoSearchUrl(word, hours, latest);
   return (
     <div className="basis-full space-y-1.5 rounded-xl border border-neutral-200 px-3 py-2 text-xs dark:border-neutral-800">
       <div className="flex gap-1" role="tablist" aria-label="X で探すもの">
         {(
           [
-            ["gofile", "Gofile のリンク"],
+            ["gofile", "📦 置き場のリンク"],
             ["video", "🎬 動画の投稿"],
           ] as const
         ).map(([v, label]) => (
@@ -3491,16 +3499,14 @@ function XHunt({ appOrigin }: { appOrigin: string }) {
           </button>
         ))}
       </div>
-      {mode === "video" && (
-        <input
+      <input
           type="search"
           value={word}
           onChange={(e) => setWord(e.target.value)}
-          placeholder="探す言葉（空なら動画の投稿すべて）・例：猫 -広告"
+          placeholder={mode === "video" ? "探す言葉（空なら動画の投稿すべて）・例：猫 -広告" : "一緒に探す言葉（空ならリンクの投稿すべて）"}
           aria-label="X で探す言葉"
           className="w-full rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-sm text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
         />
-      )}
       <div className="flex flex-wrap items-center gap-2">
         <a
           href={href}
@@ -3508,8 +3514,18 @@ function XHunt({ appOrigin }: { appOrigin: string }) {
           rel="noopener noreferrer"
           className="rounded-full bg-black px-4 py-2 font-bold text-white shadow-sm active:scale-95 dark:bg-white dark:text-black"
         >
-          {mode === "gofile" ? "𝕏 で最新の Gofile を探す" : "𝕏 で動画の投稿を探す"}
+          {mode === "gofile" ? `𝕏 で最新の${host || "置き場"}のリンクを探す` : "𝕏 で動画の投稿を探す"}
         </a>
+        {mode === "gofile" && (
+          <select value={host} onChange={(e) => setHost(e.target.value)} aria-label="どの置き場のリンクを探すか" className={sel}>
+            <option value="">すべての置き場</option>
+            {X_SHARE_HOSTS.map(([name]) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        )}
         <select value={hours} onChange={(e) => setHours(Number(e.target.value))} aria-label="何時間以内の投稿か" className={sel}>
           {[1, 3, 5, 12, 24, 72, 168, ...(mode === "video" ? [0] : [])].map((h) => (
             <option key={h} value={h}>
@@ -3536,12 +3552,15 @@ function XHunt({ appOrigin }: { appOrigin: string }) {
           <li>
             2026 年 12 月の更新で、カード表示の投稿・全角や崩して書いたリンクも拾えるようになり、画面を自動で動かすのをやめました（自動で動かすと X に「人間かどうかの確認」を出されるため）。前に作ったブックマークは、URL をコピーし直したコードに入れ替えてください
           </li>
-          <li>「𝕏 で最新の Gofile を探す」を押す → X の検索結果が開く（X にログインしておく）</li>
+          <li>
+            置き場（Gofile・ギガファイル便・firestorage・Smash・catbox など。「すべての置き場」も可）を選んで「𝕏 で最新の…のリンクを探す」を押す → X の検索結果が開く（X にログインしておく）
+          </li>
+          <li>2026 年 12 月の更新で、Gofile 以外の置き場のリンクも集めるようになりました。前に作ったブックマークは、コードをコピーし直して入れ替えてください</li>
           <li>結果が出たら、ブックマーク「X から Gofile を集める」を押す → 画面の上に青い帯（件数と「送る ▶」）が出る</li>
           <li>
-            <b>自分の指で、ふつうに下へスクロール</b>する。画面に出てきた投稿から Gofile のリンクを集め続けます（画面は自動では動きません）
+            <b>自分の指で、ふつうに下へスクロール</b>する。画面に出てきた投稿から置き場のリンクを集め続けます（画面は自動では動きません）
           </li>
-          <li>集め終わったら「送る ▶」（またはもう一度ブックマーク）を押す → このアプリが開いて、集めたフォルダを読みます（前に読んだフォルダは読みません）。やめるときは「×」</li>
+          <li>集め終わったら「送る ▶」（またはもう一度ブックマーク）を押す → このアプリが開いて、集めたリンクの中身を読みます（前に読んだ Gofile のフォルダは読みません）。やめるときは「×」</li>
         </ol>
         <div className="mt-1.5 flex gap-2">
           <button
