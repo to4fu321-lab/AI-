@@ -4,7 +4,9 @@ import { db } from "./db";
 import { thumbsLog } from "./safeFetch";
 import { usableTokens } from "./gofileTokens";
 import { pushAll } from "./push";
-import { noticeFound, saveFound, watchedPrints, type Watched } from "./revive";
+import { noticeFound, reservePrints, reviveConfigured, saveFound, watchedPrints, type Watched } from "./revive";
+import { autoCountToday, inWindow, loadAutoSave } from "./autoSave";
+import { reviveKeyOf } from "./reviveKey";
 import type { CrawlOptions, MediaItem } from "./types";
 
 /**
@@ -71,6 +73,9 @@ export async function runPatrol(budgetMs: number, force = false): Promise<{ ran:
 
   // 「復活したら保存」で見張っている動画の指紋
   const watched = await watchedPrints().catch((): Watched => new Map());
+  // 自動保存：新しく見つけた動画を、保存の予約に入れる（保存は時間帯の中だけ）
+  const autoSave = reviveConfigured() ? await loadAutoSave() : null;
+  const autoNew: MediaItem[] = [];
   let revived = 0;
   let ran = 0;
   let total = 0;
@@ -104,7 +109,11 @@ export async function runPatrol(budgetMs: number, force = false): Promise<{ ran:
       for await (const e of crawl(site.url, options, abort.signal, deadline)) {
         if (e.type === "media") {
           if (watched.size) revived += await noticeFound(e.items, watched).catch(() => 0);
-          for (const m of e.items) found += await saveItem(site.url, m.kind === "image" ? "image" : "video", m.id, m);
+          for (const m of e.items) {
+            const added = await saveItem(site.url, m.kind === "image" ? "image" : "video", m.id, m);
+            found += added;
+            if (added && autoSave?.on && m.kind === "video") autoNew.push(m);
+          }
         } else if (e.type === "gated") {
           found += await saveItem(site.url, "gated", `gated:${e.url}`, { url: e.url, thumb: e.thumb, title: e.title, duration: e.duration, video: e.video, app: e.app });
         } else if (e.type === "page" && e.gofile) {
@@ -144,10 +153,29 @@ export async function runPatrol(budgetMs: number, force = false): Promise<{ ran:
     }).catch(() => 0);
     if (sent) thumbsLog(`push 新着 ${total} 件を ${sent} 台に通知`);
   }
+  // 自動保存：今日の上限まで、大きすぎないものを予約に入れる
+  if (autoSave?.on && autoNew.length) {
+    const room = autoSave.perDay - (await autoCountToday());
+    const ok = autoNew.filter((m) => {
+      const size = m.size ?? (Number(/^(\d+):/.exec(m.fp ?? "")?.[1]) || 0);
+      return !autoSave.maxMB || !size || size <= autoSave.maxMB * 1024 * 1024;
+    });
+    if (room > 0 && ok.length) {
+      const n = await reservePrints(
+        ok.slice(0, room).flatMap((m) => {
+          const fp = reviveKeyOf(m);
+          return fp ? [{ fp, src: m.src, pageUrl: m.pageUrl, referer: m.referer, cookie: m.cookie, title: m.title, thumb: m.thumb, duration: m.duration }] : [];
+        }),
+        true,
+      ).catch(() => 0);
+      thumbsLog(`autosave 新しく ${autoNew.length} 本のうち ${n} 本を予約（今日の残り ${room}）`);
+    }
+  }
   // 見張っていた動画が見つかっていれば、残りの時間で保存する（今回見つけたもの・前に見つけて保存しきれなかったもの）
+  // 自動保存の予約は、決めた時間帯（夜中など）のときだけ保存する
   const left = budgetMs - (Date.now() - started);
   if (left > 40000) {
-    const r = await saveFound(left - 20000).catch(() => ({ saved: 0, failed: 0 }));
+    const r = await saveFound(left - 20000, { skipAuto: !autoSave || !inWindow(autoSave) }).catch(() => ({ saved: 0, failed: 0 }));
     if (r.saved || r.failed || revived) thumbsLog(`revive 見つけた ${revived} 件・保存 ${r.saved} 件・失敗 ${r.failed} 件`);
   }
   // 2 週間たったものは捨てる（画面が受け取り済みのはずなので）

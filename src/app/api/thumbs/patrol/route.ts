@@ -1,4 +1,6 @@
 import { guardApi } from "@/lib/access/locks";
+import { autoCountToday, loadAutoSave, parseAutoSave, storeAutoSave } from "@/lib/thumbs/autoSave";
+import { reviveConfigured } from "@/lib/thumbs/revive";
 import { db, dbConfigured } from "@/lib/thumbs/db";
 import { runPatrol } from "@/lib/thumbs/patrol";
 
@@ -8,6 +10,7 @@ import { runPatrol } from "@/lib/thumbs/patrol";
  *   POST { op: "add", site: { url, settings }, intervalMin } … 登録サイト（☆）を 1 つ足す
  *   POST { op: "remove", url } … 登録サイトを 1 つ外す（外した記録を残す）
  *   POST { intervalMin, exclude } … 巡回の間隔と除外リストを保存
+ *   POST { autoSave } … 自動保存（巡回で新しく見つけた動画を、決めた時間帯に自動で保存）の設定
  *   POST { sites, intervalMin, exclude } … 古い画面からの一覧（足すだけ。外した記録のあるサイトは足さない）
  *
  * 登録サイトは、一覧を丸ごと置き換えず「足す」「外す」の操作だけで変える。
@@ -66,6 +69,9 @@ export async function GET(request: Request) {
     return Response.json({
       configured: true,
       now: Date.now(),
+      autoSave: await loadAutoSave(),
+      autoToday: await autoCountToday(),
+      saveTarget: reviveConfigured(),
       removed: Object.keys(removed),
       sites: sites.rows.map((r) => ({ url: r.url, settings: r.settings ?? {}, intervalMin: r.interval_min, lastRun: r.last_run ? Math.round(Number(r.last_run)) : null, lastFound: r.last_found, lastNote: r.last_note })),
       items: items.rows.map((r) => ({ id: r.id, siteUrl: r.site_url, kind: r.kind, data: r.data, foundAt: Math.round(Number(r.found_at)) })),
@@ -79,7 +85,17 @@ export async function POST(request: Request) {
   const denied = await guardApi(request, "/api/thumbs/patrol");
   if (denied) return denied;
   if (!dbConfigured()) return Response.json({ configured: false });
-  let body: { run?: unknown; op?: unknown; site?: unknown; url?: unknown; sites?: unknown; intervalMin?: unknown; exclude?: unknown; gofileToken?: unknown };
+  let body: {
+    run?: unknown;
+    op?: unknown;
+    site?: unknown;
+    url?: unknown;
+    sites?: unknown;
+    intervalMin?: unknown;
+    exclude?: unknown;
+    gofileToken?: unknown;
+    autoSave?: unknown;
+  };
   try {
     body = await request.json();
   } catch {
@@ -142,6 +158,12 @@ export async function POST(request: Request) {
         await addSite(site.url, site.settings);
         added++;
       }
+    }
+    // --- 自動保存の設定 ---
+    if (body.autoSave !== undefined) {
+      const cfg = parseAutoSave(body.autoSave);
+      await storeAutoSave(cfg);
+      if (body.intervalMin === undefined && !Array.isArray(body.exclude) && !Array.isArray(body.sites)) return Response.json({ configured: true, autoSave: cfg });
     }
     // --- 巡回の間隔・除外リスト ---
     if (interval !== null) await pool.query("update thumbs_patrol_sites set interval_min = $1", [interval]);

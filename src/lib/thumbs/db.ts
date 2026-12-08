@@ -94,6 +94,8 @@ export async function db(): Promise<Pool | null> {
       alter table thumbs_revive add column if not exists duration real;
       -- 保存先の希望（device：本体に保存したい。ドライブは一時置き場として使い、そろったら通知する）
       alter table thumbs_revive add column if not exists target text;
+      -- 自動巡回で新しく見つけて、自動で保存の予約に入れたもの（保存する時間帯・1 日の本数の上限に使う）
+      alter table thumbs_revive add column if not exists auto boolean not null default false;
     `,
     )
     .then(() => undefined)
