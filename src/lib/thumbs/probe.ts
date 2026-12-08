@@ -1,7 +1,9 @@
 import "server-only";
 import type { MediaItem } from "./types";
 import { kindFromContentType, youtubeId } from "./extract";
-import { CookieJar, FetchBlockedError, safeFetch } from "./safeFetch";
+import { CookieJar, FetchBlockedError, safeFetch, thumbsLog } from "./safeFetch";
+import { shareService } from "./filehost";
+import { isGigafileFile, primeGigafile } from "./gigafile";
 import { looksLikeImage, looksLikePlaylist, looksLikeVideo, readHead } from "./sniff";
 import { durationFromHead, moovOffset, playlistDuration } from "./duration";
 
@@ -117,7 +119,17 @@ async function probe(
     const isText = text.startsWith("<") || text.startsWith("{");
     if (kind === "image" && /svg/i.test(type ?? "") && text.includes("<svg")) return yes();
     // 中身が HTML だった＝エラーページや「人間か確かめる」ページ。断られた扱いにして、ブラウザで確かめ直せるようにする
-    return kindFromContentType(type) === kind && !isText && head.length >= 12 ? yes() : { result: "no", refused: isText };
+    if (kindFromContentType(type) === kind && !isText && head.length >= 12) return yes();
+    // 置き場（ギガファイル便など）のファイルが読めなかったときは、原因を調べられるように返事の様子を記録する（中身そのものは記録しない）
+    const service = shareService(url);
+    if (service) {
+      const sig = [...head.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const title = /<title[^>]*>([^<]{0,60})/i.exec(new TextDecoder().decode(head))?.[1]?.trim();
+      thumbsLog(
+        `置き場の確認：${service} HTTP ${res.status} ${type?.split(";")[0] ?? "-"} 大きさ=${total ?? "?"} 先頭=${sig}${isText ? `（文字${title ? `「${title}」` : ""}）` : ""} 添付=${res.headers.get("content-disposition") ? "あり" : "なし"}`,
+      );
+    }
+    return { result: "no", refused: isText };
   } catch (err) {
     return { result: isTransient(err) ? "unknown" : "no", refused: !(err instanceof FetchBlockedError) };
   }
@@ -185,6 +197,14 @@ function checkFile(url: string, kind: "image" | "video", referer: string | undef
     if (first.result === "yes" || !referer || signal.aborted) return first;
     const second = await probe(url, kind, undefined, signal, jar);
     if (second.result === "yes") return second;
+    // ギガファイル便：Cookie の期限が切れていたかもしれない。共有ページを開き直して、もう一度だけ確かめる
+    if (isGigafileFile(url) && !signal.aborted) {
+      const fresh = jar ?? new CookieJar();
+      if (await primeGigafile(url, referer, fresh, signal, true)) {
+        const third = await probe(url, kind, referer, signal, fresh);
+        if (third.result === "yes") return third;
+      }
+    }
     if (first.result === "unknown" || second.result === "unknown") return { result: "unknown" };
     return { result: "no", refused: !!(first.refused && second.refused) };
   });

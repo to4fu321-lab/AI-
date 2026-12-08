@@ -77,7 +77,9 @@ export interface SafeFetchOptions {
   headers?: Record<string, string>;
   timeoutMs?: number;
   signal?: AbortSignal;
-  method?: "GET" | "HEAD";
+  method?: "GET" | "HEAD" | "POST";
+  /** POST で送る中身（転送されたら GET に変えて、中身は送らない） */
+  body?: string;
   /** サイトから渡された Cookie を覚えておき、次の通信で返す（Cookie がないと先へ進めないサイト用） */
   jar?: CookieJar;
   /**
@@ -151,6 +153,16 @@ export class CookieJar {
     if (map.size < 40 || map.has(name)) map.set(name, value);
   }
 
+  /**
+   * その住所へ送られる Cookie のうち、この名前のものを忘れる（親ドメイン宛てに覚えたものも含めて）。
+   * 新しい値を入れる前に呼ぶと、古い値と新しい値が両方送られる（サーバーは先に書いた古い方を使う）のを防げる
+   */
+  forget(hostname: string, name: string) {
+    for (const [domain, map] of this.store) {
+      if (hostname === domain || hostname.endsWith(`.${domain}`)) map.delete(name);
+    }
+  }
+
   /** その URL へ送る Cookie ヘッダー（なければ undefined） */
   headerFor(url: URL): string | undefined {
     const parts: string[] = [];
@@ -209,8 +221,10 @@ export async function safeFetch(raw: string, opts: SafeFetchOptions = {}): Promi
     for (let hop = 0; hop <= 8; hop++) {
       const url = await assertPublicUrl(current);
       const cookie = opts.jar?.headerFor(url);
+      const post = opts.method === "POST" && hop === 0;
       const res = await fetch(url, {
-        method: opts.method ?? "GET",
+        method: post ? "POST" : opts.method === "POST" ? "GET" : (opts.method ?? "GET"),
+        ...(post && opts.body !== undefined ? { body: opts.body } : {}),
         redirect: "manual",
         signal,
         headers: {

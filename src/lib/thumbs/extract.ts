@@ -971,7 +971,10 @@ export function extractFromHtml(html: string, pageUrl: string): Extracted {
     else if (!addEmbed(url) && /\.(?:mp4|m4v|mov|webm|mkv)$/i.test(url)) add({ kind: "video", src: url, format: formatOf(url, "video"), unverified: true });
   }
   // 置き場の共有ページそのものなら、そのサービスの決まった形のファイルの URL を拾う（ギガファイル便の download.php など）
-  for (const src of shareFiles(html, pageUrl)) add({ kind: "video", src, title: pageTitle, unverified: true, guess: !/\.(?:mp4|m4v|mov|webm|mkv)(?:$|\?)/i.test(src) });
+  for (const f of shareFiles(html, pageUrl)) {
+    const named = /\.(?:mp4|m4v|mov|webm|mkv)(?:$|\?)/i.test(f.title ?? f.src);
+    add({ kind: "video", src: f.src, title: f.title ?? pageTitle, unverified: true, guess: !named });
+  }
   // X の動画のサムネイルは画像としては出さない（動画の表紙なので）。GIF アニメは表紙の名前から動画がわかる
   for (const m of [...found.values()]) {
     if (m.kind !== "image" || !isTwitterVideoThumb(m.src)) continue;
