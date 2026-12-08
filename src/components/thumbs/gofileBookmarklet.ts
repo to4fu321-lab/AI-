@@ -1,3 +1,5 @@
+import { FILE_SHARE_RE } from "@/lib/thumbs/filehost";
+
 /**
  * gofile.io で押すと、そのブラウザの Gofile のトークン（ゲスト、またはログイン中のアカウント）を、このアプリに渡すブックマークレット。
  *
@@ -51,12 +53,13 @@ export function gofileTokenBookmarklet(appOrigin: string): string {
  *   2. X の画面の部品が持っている投稿のデータ（React の中身）。リンクの本当の行き先（expanded_url）が入っている。
  *      投稿の最後の URL はカード（題名と画像）になって文から消え、カードのリンクも短縮リンク（t.co）になるため、画面の文字には出ない
  *   3. それでも番号がわからない投稿の短縮リンク（t.co/記号）。アプリのサーバーが行き先を調べる（X のアカウントは使わない）
- * 番号はアドレスの「#」より後ろで渡す（サーバーには送られない）
+ * Gofile のほか、ほかの置き場（ギガファイル便・firestorage・Smash・catbox・pixeldrain・Google ドライブなど）の共有リンクも集める。
+ * 番号・リンクはアドレスの「#」より後ろで渡す（サーバーには送られない）
  */
 const X_BODY = String.raw`(function(o){
 if(!/(^|\.)(x|twitter)\.com$/.test(location.hostname)){alert('X（x.com）の検索結果を開いてから押してください');return;}
 if(window.__thumbsGofile){window.__thumbsGofile.send();return;}
-var ids={},n=0,tco={},nt=0,posts={},np=0,done={},timer=null,vids={},nv=0;
+var ids={},n=0,shares={},ns=0,tco={},nt=0,posts={},np=0,done={},timer=null,vids={},nv=0;
 var q='';try{q=new URLSearchParams(location.search).get('q')||'';}catch(e){}
 var vmode=/filter:(native_video|videos|media)/i.test(q);
 var box=document.createElement('div');
@@ -70,10 +73,24 @@ box.appendChild(label);box.appendChild(go);box.appendChild(no);
 document.body.appendChild(box);
 var strict=/gofile\.io\/d\/([A-Za-z0-9_-]{4,40})(?![A-Za-z0-9_-]|…|\.\.\.)/gi;
 var loose=/gofile\s*(?:[.。・]|\[\s*\.\s*\]|\(\s*\.\s*\)|\s+dot\s+)?\s*io\s*(?:\/|›)\s*d\s*(?:\/|›)\s*([A-Za-z0-9_-]{4,40})(?![A-Za-z0-9_-]|\.\.\.)/gi;
+var sre=new RegExp(__SHARE_RE__,'gi');
+var hostRe=/gofile|gigafile|firestorage|fromsmash|storage\.to|yourimageshare|catbox|pixeldrain|drive\.google|dropbox/i;
+function share(t){
+  var hit=false,m;sre.lastIndex=0;
+  while((m=sre.exec(t))){
+    var after=t.charAt(m.index+m[0].length);
+    if(after==='…'||t.substr(m.index+m[0].length,3)==='...')continue;
+    var u=m[0].replace(/[.,)]+$/,'');
+    if(!shares[u]&&ns<200){shares[u]=1;ns++;}
+    hit=true;
+  }
+  return hit;
+}
 function add(id){if(/^x+$/i.test(id)||/^(here|link|example|code|id|url)$/i.test(id))return false;if(!ids[id]){ids[id]=1;n++;}return true;}
 function find(t){
   var hit=false,m;t=String(t).replace(/\\\//g,'/');
   strict.lastIndex=0;while((m=strict.exec(t)))hit=add(m[1])||hit;
+  if(hostRe.test(t))hit=share(t)||hit;
   if(/gofile|ｇｏｆｉｌｅ/i.test(t)){
     var p=t.replace(/[\u200B-\u200D\u2060\uFEFF\u00AD]/g,'');try{p=p.normalize('NFKC');}catch(e){}
     loose.lastIndex=0;while((m=loose.exec(p)))hit=add(m[1])||hit;
@@ -85,7 +102,7 @@ function fiberData(el){
   var f=k&&el[k],out='',seen=new Set(),budget=2500;
   function walk(v,d){
     if(budget--<=0||v==null||d>7)return;
-    if(typeof v==='string'){if(/gofile/i.test(v))out+=' '+v;return;}
+    if(typeof v==='string'){if(hostRe.test(v))out+=' '+v;return;}
     if(typeof v!=='object'||v.nodeType||v.$$typeof)return;
     if(seen.has(v))return;seen.add(v);
     try{for(var x in v){if(x==='_owner'||x==='children'&&d>2)continue;walk(v[x],d+1);}}catch(e){}
@@ -114,7 +131,7 @@ function grab(){
 }
 function show(){
   if(vmode){label.textContent='🎬 動画の投稿 '+nv+' 件（投稿 '+np+' 件）下へスクロールしてください';return;}
-  label.textContent='🔎 Gofile '+n+' 件'+(nt?'＋短縮 '+nt+' 件':'')+'（投稿 '+np+' 件）下へスクロールしてください';
+  label.textContent='🔎 Gofile '+n+' 件'+(ns?'＋置き場 '+ns+' 件':'')+(nt?'＋短縮 '+nt+' 件':'')+'（投稿 '+np+' 件）下へスクロールしてください';
 }
 function later(){if(timer)return;timer=setTimeout(function(){timer=null;try{grab();}catch(e){}show();},1000);}
 var watch=new MutationObserver(later);
@@ -128,9 +145,9 @@ function send(){
     location.href=o+'/thumbs#x-videos='+vl.slice(0,400).join(',')+'&v=3&from='+encodeURIComponent(location.href.slice(0,500));
     return;
   }
-  var list=Object.keys(ids),codes=Object.keys(tco);
-  if(!list.length&&!codes.length){alert('Gofile のリンクが見つかりませんでした（検索結果が表示されてから、もう一度押してください）');return;}
-  location.href=o+'/thumbs#gofile-ids='+list.slice(0,300).join(',')+'&tco='+codes.slice(0,300).join(',')+'&v=3&from='+encodeURIComponent(location.href.slice(0,500));
+  var list=Object.keys(ids),codes=Object.keys(tco),sl=Object.keys(shares);
+  if(!list.length&&!codes.length&&!sl.length){alert('Gofile・ファイル置き場のリンクが見つかりませんでした（検索結果が表示されてから、もう一度押してください）');return;}
+  location.href=o+'/thumbs#gofile-ids='+list.slice(0,300).join(',')+'&tco='+codes.slice(0,300).join(',')+'&shares='+encodeURIComponent(sl.slice(0,200).join(' '))+'&v=4&from='+encodeURIComponent(location.href.slice(0,500));
 }
 go.onclick=send;
 no.onclick=stop;
@@ -141,7 +158,8 @@ grab();show();
 })`;
 
 export function xGofileBookmarklet(appOrigin: string): string {
-  return `javascript:${X_BODY.replace(/\n\s*/g, "")}(${JSON.stringify(appOrigin)});`;
+  const body = X_BODY.replace(/\n\s*/g, "").replace("__SHARE_RE__", () => JSON.stringify(FILE_SHARE_RE.source));
+  return `javascript:${body}(${JSON.stringify(appOrigin)});`;
 }
 
 /**
@@ -219,8 +237,27 @@ export function pageCollectBookmarklet(appOrigin: string): string {
   return `javascript:${PAGE_BODY.replace(/\n\s*/g, "")}(${JSON.stringify(appOrigin)});`;
 }
 
-/** X の検索：Gofile のリンクを含む投稿を、新しい順に（hours 時間以内） */
-export function xGofileSearchUrl(hours: number): string {
-  const q = `url:gofile.io within_time:${hours}h`;
+/** X の検索で探せる置き場（画面に出す名前 → X の url: で指定するドメイン） */
+export const X_SHARE_HOSTS: [string, string][] = [
+  ["Gofile", "gofile.io"],
+  ["ギガファイル便", "gigafile.nu"],
+  ["firestorage", "firestorage.jp"],
+  ["Smash", "fromsmash.com"],
+  ["storage.to", "storage.to"],
+  ["YourImageShare", "yourimageshare.com"],
+  ["catbox", "catbox.moe"],
+  ["pixeldrain", "pixeldrain.com"],
+  ["Google ドライブ", "drive.google.com"],
+  ["Dropbox", "dropbox.com"],
+];
+
+/**
+ * X の検索：置き場のリンクを含む投稿を、新しい順に（hours 時間以内）。
+ * host は X_SHARE_HOSTS の名前（"" ならすべての置き場）。word は一緒に探す言葉
+ */
+export function xGofileSearchUrl(hours: number, host = "Gofile", word = ""): string {
+  const domains = X_SHARE_HOSTS.filter(([name]) => !host || name === host).map(([, d]) => `url:${d}`);
+  const urls = domains.length > 1 ? `(${domains.join(" OR ")})` : (domains[0] ?? "url:gofile.io");
+  const q = [word.trim(), urls, `within_time:${hours}h`].filter(Boolean).join(" ");
   return `https://x.com/search?q=${encodeURIComponent(q)}&src=typed_query&f=live`;
 }
