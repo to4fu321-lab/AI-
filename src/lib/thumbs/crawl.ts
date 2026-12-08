@@ -5,7 +5,8 @@ import { isExcluded, isItemExcluded } from "./exclude";
 import { fetchInBrowser } from "./browserSession";
 import { checkInBrowser, RenderDeferred, renderPage, type Rendered } from "./render";
 import { checkMedia } from "./probe";
-import { folderListPage, hostedFile, isSharePage, shareService } from "./filehost";
+import { clearlyNotVideo, folderListPage, gigafileFiles, hostedFile, isSharePage, shareCard, shareService } from "./filehost";
+import { smashFiles, smashTargetId } from "./smash";
 import { isAdUrl } from "./adblock";
 import { findTcoCodes, gifVideoFromThumb, resolveTco, tweetGofileIds, tweetIdInUrl, tweetIdOf, tweetShareUrls, tweetVideos } from "./twitter";
 import { pixeldrainList, pixeldrainListId } from "./pixeldrain";
@@ -178,7 +179,10 @@ const GATED_STREAK = 3;
 const LIST_RETRIES = 4;
 /** ファイル置き場（Gofile・pixeldrain・Google ドライブなど）に置かれたものか（「ファイル置き場を探す」で集めるもの） */
 function isFileHostItem(m: MediaItem): boolean {
-  return /^(?:Gofile|pixeldrain|Google ドライブ|Dropbox|OneDrive|Box)$/.test(m.format ?? "") || !!shareService(m.src);
+  return (
+    /^(?:Gofile|pixeldrain|Google ドライブ|Dropbox|OneDrive|Box|ギガファイル便|firestorage|Smash|storage\.to|YourImageShare|catbox)$/.test(m.format ?? "") ||
+    !!shareService(m.src)
+  );
 }
 /**
  * 入れ物の中の、その URL のサイト宛ての Cookie を 1 つ（"ドメイン|名前=値"。MediaItem.cookie の形）。
@@ -198,6 +202,30 @@ function cookieFromJar(jar: CookieJar, url: string, prefer?: RegExp): string | u
     if (pair) return `${domain}|${pair}`;
   }
   return undefined;
+}
+/** 置き場の共有ページの中の画像のうち、表紙に使えそうなもの（ロゴ・アイコン・ボタンなどは使わない） */
+const SHARE_UI_IMAGE_RE = /logo|icon|favicon|sprite|banner|button|btn|loading|spinner|avatar|qr|badge|arrow|bg[_-]|background|\.svg(?:$|\?)/i;
+function shareThumb(pageMedia: MediaItem[], pageUrl: string, og: string | undefined, ogSeen: number): string | undefined {
+  let site = "";
+  try {
+    site = siteOf(new URL(pageUrl).hostname);
+  } catch {
+    /* ignore */
+  }
+  const usable = (src: string) => /^https?:\/\//.test(src) && !SHARE_UI_IMAGE_RE.test(src);
+  const images = pageMedia.filter((m) => m.kind === "image" && usable(m.src) && !(m.width && m.width < 100) && !(m.height && m.height < 100));
+  const strong = images.find((m) => /thumb|preview|poster|cover|capture/i.test(m.src));
+  if (strong) return strong.src;
+  const own = images.find((m) => {
+    try {
+      return siteOf(new URL(m.src).hostname) === site;
+    } catch {
+      return false;
+    }
+  });
+  if (own) return own.src;
+  // og:image は、同じ置き場のほかのページと同じならロゴなので使わない
+  return og && usable(og) && ogSeen < 2 ? og : undefined;
 }
 /** Gofile 探しで、1 つのサイトから辿るページ数の上限 */
 const HUNT_PAGES_PER_SITE = 12;
@@ -1344,6 +1372,36 @@ export async function* crawl(
       else if (item.root && !verified.rest.length) events.push({ type: "note", url, message: "この pixeldrain のリストに画像・動画はありませんでした（削除された可能性があります）" });
       return events;
     }
+    // Smash の共有リンク：ページは JavaScript で中身を出すので、公開の窓口から中のファイル（サムネイル付き）をもらう
+    if (smashTargetId(url)) {
+      if (!item.root && hostSkipped("Smash")) {
+        events.push({ type: "skip", url, reason: "設定で外した置き場（Smash）です" });
+        return events;
+      }
+      const got = await smashFiles(url, signal).catch(() => null);
+      if (got?.files.length) {
+        const items = got.files
+          .map((f): MediaItem => ({ id: f.src, kind: f.kind, src: f.src, pageUrl: url, referer: url, thumb: f.thumb, title: f.name || got.title, format: "Smash", size: f.size }))
+          .filter((m) => (options.kinds === "video" ? m.kind !== "image" : options.kinds === "image" ? m.kind === "image" : true))
+          .filter((m) => !seenMedia.has(m));
+        for (const m of items) seenMedia.add(m);
+        const verified = await verifyMedia(items, signal, Math.min(deadline, Date.now() + 15000), jar);
+        pending.push(...verified.rest);
+        const ok = dropSamePrint(await settle(verified));
+        found += ok.length;
+        videos += ok.filter((m) => m.kind !== "image").length;
+        events.push({ type: "page", url, depth, found: ok.length });
+        if (ok.length) events.push({ type: "media", items: ok });
+        else if (!verified.rest.length) {
+          // 動画はなかった（画像だけ・読めなかった）。サムネイルだけでもタイルにする
+          const first = got.files.find((f) => f.thumb);
+          events.push({ type: "gated", url, thumb: first?.thumb ?? shareCard("Smash", [got.title ?? "", `${got.files.length} 件のファイル`]), title: got.title ? `Smash：${got.title}` : "Smash" });
+          thumbOnlyPages++;
+        }
+        return events;
+      }
+      // 窓口から読めなかった（パスワード付き・期限切れなど）。ふつうのページとして読み、タイルにする
+    }
     const hosted = wantsVideo ? hostedFile(url) : null;
     if (!item.root && hostSkipped(undefined, url)) {
       events.push({ type: "skip", url, reason: `設定で外した置き場（${shareService(url)}）です` });
@@ -1566,6 +1624,8 @@ export async function* crawl(
             ((extracted.clientRendered && poor && !elsewhere) ||
               (wantsVideo && (extracted.playerHint || frameHint) && trustedVideos === 0 && !elsewhere && (!sessionRead || !!item.root)) ||
               (entrance && !extracted.redirect) ||
+              // 置き場の共有ページ（firestorage・storage.to など）で、ファイルが見つからないもの：JavaScript で出しているかもしれない
+              (wantsVideo && !anyVideo && /^(?:firestorage|storage\.to|YourImageShare|Smash)$/.test(shareService(finalUrl) ?? "")) ||
               guessRender)));
       if (wantRender && guessRender) {
         guess.tries++;
@@ -1659,11 +1719,12 @@ export async function* crawl(
       // ページを開いたときにもらう Cookie がないとファイルを渡さない置き場（ギガファイル便）のため、Cookie も持ち回る
       const shareName = shareService(finalUrl);
       if (shareName) {
+        // （置き場の中のファイルは、置き場とは別の配信用のドメインから届くことがあるので、ページの動画はすべて置き場のものとみなす）
         for (const m of pageMedia) {
-          if (m.kind !== "video" || shareService(m.src) !== shareName) continue;
+          if (m.kind !== "video") continue;
           m.format = shareName;
           m.referer ??= finalUrl;
-          m.cookie ??= cookieFromJar(jar, m.src, /^gfsid=/);
+          if (shareService(m.src) === shareName) m.cookie ??= cookieFromJar(jar, m.src, /^gfsid=/);
         }
       }
       // og:image が複数のページで同じなら、サイト共通のロゴ。最初のページ（一覧ページのことが多い）の og:image も使わない
@@ -1732,9 +1793,31 @@ export async function* crawl(
       if (fresh.length) events.push({ type: "media", items: fresh });
       // 置き場の共有ページ（Smash・storage.to など、ページを開いた後に JavaScript でファイルを出すもの）から
       // ファイルを取り出せなかったときは、ページの表紙（og:image）だけでも並べる（タップでその置き場を開く）
-      if (shareName && wantsVideo && !item.root && !fresh.some((m) => m.kind !== "image") && !rest.some((m) => m.kind !== "image")) {
-        events.push({ type: "gated", url: finalUrl, thumb: ogImage, title: extracted.title && !extracted.title.includes(shareName) ? `${shareName}：${extracted.title}` : (extracted.title ?? shareName) });
-        thumbOnlyPages++;
+      if (shareName) {
+        const gf = shareName === "ギガファイル便" ? gigafileFiles(html, finalUrl) : [];
+        thumbsLog(
+          `置き場のページ：${shareName} 動画=${fresh.filter((m) => m.kind !== "image").length} 確認待ち=${rest.length} 画像=${pageMedia.filter((m) => m.kind === "image").length}${
+            gf.length ? ` ファイル=${gf.map((f) => `${f.name ?? "?"}(${f.size ?? "?"})`).join("、").slice(0, 200)}` : ""
+          }${/<input[^>]+(?:id|name)=["']?dlkey/i.test(html) ? " 鍵の欄あり" : ""} ${finalUrl.slice(0, 80)}`,
+        );
+        if (wantsVideo && !item.root && !fresh.some((m) => m.kind !== "image") && !rest.some((m) => m.kind !== "image")) {
+          // ファイルを取り出せなかった共有ページ：ページの画像（表紙・プレビュー）を、なければ置き場の名前とファイルの名前を描いた表紙を付けて並べる
+          const others = gf.filter((f) => clearlyNotVideo(f.name));
+          const lead = others[0] ?? gf[0];
+          const ext = lead?.name ? /\.([a-z0-9]{1,5})$/i.exec(lead.name)?.[1]?.toUpperCase() : undefined;
+          const locked = /<input[^>]+(?:id|name)=["']?dlkey/i.test(html);
+          const name = lead?.name && !lead.name.includes("*") ? lead.name : extracted.title;
+          const thumb =
+            shareThumb(pageMedia, finalUrl, ogImage, ogImage ? (ogPages.get(ogImage) ?? 0) : 0) ??
+            shareCard(shareName, [
+              name ?? "",
+              [lead?.size, ext && (ext === "ZIP" || ext === "RAR" || ext === "7Z" ? `📦 ${ext}` : ext)].filter(Boolean).join("・"),
+              [gf.length > 1 ? `ほか ${gf.length - 1} 件` : "", locked ? "🔑 DLキー" : ""].filter(Boolean).join("・"),
+            ]);
+          const label = [name && !name.includes(shareName) ? name : "", lead?.size ? `（${lead.size}）` : "", ext && others.length ? ` ${ext}` : ""].join("");
+          events.push({ type: "gated", url: finalUrl, thumb, title: label ? `${shareName}：${label}` : shareName });
+          thumbOnlyPages++;
+        }
       }
       if (item.root) {
         const message = renderError

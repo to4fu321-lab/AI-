@@ -3,6 +3,7 @@ import { extensionOf, kindFromContentType } from "@/lib/thumbs/extract";
 import { checkMedia } from "@/lib/thumbs/probe";
 import { CookieJar, FetchBlockedError, safeFetch } from "@/lib/thumbs/safeFetch";
 import { isVagueType, looksLikePlaylist, mediaMime, readHead } from "@/lib/thumbs/sniff";
+import { isGigafileFile, primeGigafile } from "@/lib/thumbs/gigafile";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -36,7 +37,7 @@ export async function GET(request: Request) {
   const referer = ref && /^https?:\/\//.test(ref) ? ref : undefined;
   // ck：ファイルを読むときに送る Cookie（Gofile のゲスト用の合言葉など）。書かれたドメイン宛てにだけ送る
   const ck = params.get("ck") ?? undefined;
-  const jar = CookieJar.withItemCookie(undefined, ck);
+  let jar = CookieJar.withItemCookie(undefined, ck);
 
   // check=1：中継せず、リンクが生きているかだけ答える（画面が、保存済みの一覧のリンク切れを外すために使う）
   if (params.get("check") === "1") {
@@ -49,6 +50,13 @@ export async function GET(request: Request) {
       alive = "unknown";
     }
     return Response.json({ alive }, { headers: { "cache-control": "no-store" } });
+  }
+
+  // ギガファイル便のファイルは、共有ページでもらう Cookie がないと渡してもらえない（一覧に覚えた Cookie は期限が切れていることがある）。
+  // 共有ページを開き直して（しばらくは覚えておいて使い回す）、新しい Cookie で読む
+  if (isGigafileFile(target)) {
+    jar ??= new CookieJar();
+    await primeGigafile(target, referer, jar, request.signal).catch(() => false);
   }
 
   const range = request.headers.get("range");

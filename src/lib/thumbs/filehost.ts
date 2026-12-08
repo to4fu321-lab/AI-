@@ -142,7 +142,7 @@ export const FILE_SHARE_RE =
 const SHARE_PAGE_HOSTS: [RegExp, string][] = [
   [/(?:^|\.)gigafile\.nu$/, "ギガファイル便"],
   [/(?:^|\.)firestorage\.jp$/, "firestorage"],
-  [/(?:^|\.)fromsmash\.com$/, "Smash"],
+  [/(?:^|\.)fromsmash\.com?$/, "Smash"],
   [/(?:^|\.)storage\.to$/, "storage.to"],
   [/(?:^|\.)yourimageshare\.com$/, "YourImageShare"],
   [/(?:^|\.)catbox\.moe$/, "catbox"],
@@ -169,16 +169,85 @@ export function isSharePage(raw: string): boolean {
   return !!shareService(raw);
 }
 
+/** ギガファイル便の共有ページに載っているファイル（番号・名前・大きさ） */
+export interface GigafileEntry {
+  id: string;
+  name?: string;
+  size?: string;
+}
+
+const stripTags = (x: string) =>
+  x
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/**
+ * ギガファイル便の共有ページから、ファイルの一覧を読む（オープンソースのダウンローダー gfile と同じ読み方）。
+ * - まとめページ（#contents_matomete）：.matomete_file ごとに、ボタンの download(番号, 'ファイルの番号') と、
+ *   .matomete_file_info の 2 つ目（名前）・3 つ目（「（1.2 GB）」の大きさ）
+ * - 1 つだけのページ：ページの URL の番号、名前は #dl、大きさは .dl_size
+ */
+export function gigafileFiles(html: string, pageUrl: string): GigafileEntry[] {
+  const out: GigafileEntry[] = [];
+  const seen = new Set<string>();
+  const push = (e: GigafileEntry) => {
+    if (seen.has(e.id) || out.length >= 50) return;
+    seen.add(e.id);
+    out.push(e);
+  };
+  if (/id=["']contents_matomete["']/i.test(html)) {
+    const chunks = html.split(/class=["'][^"']*\bmatomete_file\b(?!_)[^"']*["']/i).slice(1);
+    for (const chunk of chunks) {
+      const id = /download\(\s*\d+\s*,\s*['"](\d{4}-[0-9a-z]{10,})['"]/i.exec(chunk)?.[1];
+      if (!id) continue;
+      const info = /class=["'][^"']*\bmatomete_file_info\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(chunk)?.[1] ?? chunk;
+      const spans = [...info.matchAll(/<span\b[^>]*>([\s\S]*?)<\/span>/gi)].map((m) => stripTags(m[1]));
+      const size = /（(.+?)）/.exec(spans[2] ?? "")?.[1];
+      push({ id, name: spans[1] || undefined, size });
+    }
+  }
+  let u: URL | null = null;
+  try {
+    u = new URL(pageUrl);
+  } catch {
+    /* ignore */
+  }
+  const own = u ? /^\/(\d{4}-[0-9a-z]{10,})$/i.exec(u.pathname)?.[1] : undefined;
+  if (own && !out.length) {
+    const name = /<[^>]+\bid=["']dl["'][^>]*>([\s\S]*?)<\/[a-z]+>/i.exec(html)?.[1];
+    const size = /class=["'][^"']*\bdl_size\b[^"']*["'][^>]*>([\s\S]*?)</i.exec(html)?.[1];
+    push({ id: own, name: name ? stripTags(name) || undefined : undefined, size: size ? stripTags(size) || undefined : undefined });
+  }
+  // 形が変わっていて読めなかったときの予備：ボタンの download(番号, '番号') をそのまま拾う
+  if (!out.length) for (const m of html.matchAll(/download\(\s*\d+\s*,\s*['"](\d{4}-[0-9a-z]{10,})['"]/gi)) push({ id: m[1] });
+  return out;
+}
+
+/** ファイルの名前から、動画ではないとはっきりわかるか（圧縮ファイル・文書など。名前が隠されている・拡張子がないものは false） */
+export function clearlyNotVideo(name: string | undefined): boolean {
+  if (!name || name.includes("*")) return false;
+  const ext = /\.([a-z0-9]{1,5})$/i.exec(name.trim())?.[1];
+  return !!ext && !VIDEO_NAME_RE.test(`.${ext}`);
+}
+
+/** 置き場の共有ページの中の、ファイルそのものの候補 */
+export interface ShareFile {
+  src: string;
+  title?: string;
+}
+
 /**
  * 置き場の共有ページの HTML から、ファイルそのものの URL を拾う（そのサービスの決まった形のもの）。
- * - ギガファイル便：ページの URL・ページ内の「1231-abc…」の番号 → download.php?file=番号
+ * - ギガファイル便：ページに載ったファイルの番号 → download.php?file=番号。名前で動画でないとわかるもの（ZIP など）は外す
  *   （ページを開いたときにもらう Cookie がないとファイルを渡さないので、読むときは Cookie も持ち回る）
  * - それ以外：ページ内に書かれた、そのサービスの中の動画ファイルらしい URL
  */
-export function shareFiles(html: string, pageUrl: string): string[] {
+export function shareFiles(html: string, pageUrl: string): ShareFile[] {
   const service = shareService(pageUrl);
   if (!service) return [];
-  const out = new Set<string>();
   let u: URL;
   try {
     u = new URL(pageUrl);
@@ -187,18 +256,62 @@ export function shareFiles(html: string, pageUrl: string): string[] {
   }
   const text = html.replace(/\\\//g, "/").replace(/&amp;/g, "&");
   if (service === "ギガファイル便") {
-    const ids = new Set<string>();
-    const own = /^\/(\d{4}-[0-9a-z]{10,})/i.exec(u.pathname)?.[1];
-    if (own) ids.add(own);
-    for (const m of text.matchAll(/download\.php\?file=(\d{4}-[0-9a-z]{10,})/gi)) ids.add(m[1]);
-    // まとめたファイル（1 つのページに何個もある）は、ページ内の番号として書かれている
-    for (const m of text.matchAll(/["'](\d{4}-[0-9a-z]{20,})["']/gi)) ids.add(m[1]);
-    for (const id of [...ids].slice(0, 50)) out.add(`${u.origin}/download.php?file=${id}`);
-    return [...out];
+    return gigafileFiles(text, pageUrl)
+      .filter((f) => !clearlyNotVideo(f.name))
+      .map((f) => ({ src: `${u.origin}/download.php?file=${f.id}`, title: f.name && !f.name.includes("*") ? f.name : undefined }));
   }
+  const out = new Set<string>();
   const re = /https?:\/\/[\w.-]+\/[^\s"'<>()]{1,300}?\.(?:mp4|m4v|mov|webm|mkv|avi|wmv|flv|ts|m3u8)(?:\?[^\s"'<>()]{0,300})?(?=["'\s<>()]|$)/gi;
   for (const m of text.matchAll(re)) {
     if (shareService(m[0]) === service && out.size < 50) out.add(m[0]);
   }
-  return [...out];
+  return [...out].map((src) => ({ src }));
+}
+
+/** 置き場ごとの色（共有ページのタイルの表紙に使う） */
+const SHARE_COLORS: Record<string, string> = {
+  ギガファイル便: "#e11d48",
+  firestorage: "#ea580c",
+  Smash: "#7c3aed",
+  "storage.to": "#0891b2",
+  YourImageShare: "#16a34a",
+  catbox: "#475569",
+};
+
+/**
+ * 画像のない共有ページのタイルの表紙（SVG の data URL）。置き場の名前と、ファイルの名前・大きさ・印（ZIP・鍵付きなど）を描く。
+ * 画像が取れない置き場でも、何のファイルかが一覧で見分けられるように
+ */
+/** 文字の幅（全角は半角 2 つ分）で数えて、はみ出す分を「…」で縮める。ファイルの名前は、最後（拡張子）が見えるように真ん中を縮める */
+function fitWidth(text: string, max: number): string {
+  const chars = [...text];
+  const w = (c: string) => (/[\u0000-\u00ff\uff61-\uff9f]/.test(c) ? 1 : 2);
+  const total = chars.reduce((n, c) => n + w(c), 0);
+  if (total <= max) return text;
+  const tail: string[] = [];
+  if (/\.[a-z0-9]{1,5}$/i.test(text)) {
+    for (let i = chars.length - 1, n = 0; i >= 0 && n + w(chars[i]) <= 10; i--) {
+      n += w(chars[i]);
+      tail.unshift(chars[i]);
+    }
+  }
+  let room = max - 1 - tail.reduce((n, c) => n + w(c), 0);
+  const head: string[] = [];
+  for (const c of chars) {
+    if ((room -= w(c)) < 0) break;
+    head.push(c);
+  }
+  return `${head.join("")}…${tail.join("")}`;
+}
+
+export function shareCard(service: string, lines: string[]): string {
+  const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const color = SHARE_COLORS[service] ?? "#334155";
+  const body = lines
+    .filter(Boolean)
+    .slice(0, 3)
+    .map((l, i) => `<text x="16" y="${112 + i * 26}" font-size="${i === 0 ? 19 : 16}" fill="#fff" fill-opacity="${i === 0 ? 1 : 0.85}">${esc(fitWidth(l, i === 0 ? 29 : 34))}</text>`)
+    .join("");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="200" viewBox="0 0 320 200"><rect width="320" height="200" fill="${color}"/><text x="16" y="56" font-size="28" font-weight="bold" fill="#fff" font-family="sans-serif">${esc(service)}</text><g font-family="sans-serif">${body}</g></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
