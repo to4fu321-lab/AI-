@@ -5,7 +5,7 @@ import { isExcluded, isItemExcluded } from "./exclude";
 import { fetchInBrowser } from "./browserSession";
 import { checkInBrowser, RenderDeferred, renderPage, type Rendered } from "./render";
 import { checkMedia } from "./probe";
-import { folderListPage, hostedFile } from "./filehost";
+import { folderListPage, hostedFile, isSharePage, shareService } from "./filehost";
 import { isAdUrl } from "./adblock";
 import { findTcoCodes, gifVideoFromThumb, resolveTco, tweetGofileIds, tweetIdInUrl, tweetIdOf, tweetShareUrls, tweetVideos } from "./twitter";
 import { pixeldrainList, pixeldrainListId } from "./pixeldrain";
@@ -178,7 +178,26 @@ const GATED_STREAK = 3;
 const LIST_RETRIES = 4;
 /** ファイル置き場（Gofile・pixeldrain・Google ドライブなど）に置かれたものか（「ファイル置き場を探す」で集めるもの） */
 function isFileHostItem(m: MediaItem): boolean {
-  return /^(?:Gofile|pixeldrain|Google ドライブ|Dropbox|OneDrive|Box)$/.test(m.format ?? "") || /^https:\/\/files\.catbox\.moe\//.test(m.src);
+  return /^(?:Gofile|pixeldrain|Google ドライブ|Dropbox|OneDrive|Box)$/.test(m.format ?? "") || !!shareService(m.src);
+}
+/**
+ * 入れ物の中の、その URL のサイト宛ての Cookie を 1 つ（"ドメイン|名前=値"。MediaItem.cookie の形）。
+ * prefer の名前があればそれを選ぶ
+ */
+function cookieFromJar(jar: CookieJar, url: string, prefer?: RegExp): string | undefined {
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return undefined;
+  }
+  for (const [domain, line] of jar.toJSON()) {
+    if (host !== domain && !host.endsWith(`.${domain}`)) continue;
+    const pairs = line.split("; ");
+    const pair = (prefer && pairs.find((p) => prefer.test(p))) || pairs[0];
+    if (pair) return `${domain}|${pair}`;
+  }
+  return undefined;
 }
 /** Gofile 探しで、1 つのサイトから辿るページ数の上限 */
 const HUNT_PAGES_PER_SITE = 12;
@@ -838,7 +857,7 @@ export async function* crawl(
   const hostSkipped = (format?: string, src = "") => {
     const off = options.skipHosts;
     if (!off?.length) return false;
-    return (!!format && off.includes(format)) || (off.includes("catbox") && /^https:\/\/files\.catbox\.moe\//.test(src));
+    return (!!format && off.includes(format)) || off.includes(shareService(src) ?? "");
   };
   const tweetMedia = async (refs: TweetRef[]): Promise<MediaItem[]> => {
     if (xBroken()) return [];
@@ -1326,6 +1345,10 @@ export async function* crawl(
       return events;
     }
     const hosted = wantsVideo ? hostedFile(url) : null;
+    if (!item.root && hostSkipped(undefined, url)) {
+      events.push({ type: "skip", url, reason: `設定で外した置き場（${shareService(url)}）です` });
+      return events;
+    }
     if (hosted && hostSkipped(hosted.service)) {
       events.push({ type: "skip", url, reason: `設定で外した置き場（${hosted.service}）です` });
       return events;
@@ -1632,6 +1655,17 @@ export async function* crawl(
         }
       }
       const pageMedia = [...merged.values()];
+      // 置き場の共有ページ（ギガファイル便・firestorage など）で見つけたその置き場のファイルには、置き場の名前を付ける。
+      // ページを開いたときにもらう Cookie がないとファイルを渡さない置き場（ギガファイル便）のため、Cookie も持ち回る
+      const shareName = shareService(finalUrl);
+      if (shareName) {
+        for (const m of pageMedia) {
+          if (m.kind !== "video" || shareService(m.src) !== shareName) continue;
+          m.format = shareName;
+          m.referer ??= finalUrl;
+          m.cookie ??= cookieFromJar(jar, m.src, /^gfsid=/);
+        }
+      }
       // og:image が複数のページで同じなら、サイト共通のロゴ。最初のページ（一覧ページのことが多い）の og:image も使わない
       // （ロゴを付けるより、画面側で動画から本物のコマを取り出すほうがよい）
       if (ogImage) ogPages.set(ogImage, (ogPages.get(ogImage) ?? 0) + 1);
@@ -1696,6 +1730,12 @@ export async function* crawl(
       events.push({ type: "page", url: finalUrl, depth, found: fresh.length });
       gatedStreak.delete(gateKey(url));
       if (fresh.length) events.push({ type: "media", items: fresh });
+      // 置き場の共有ページ（Smash・storage.to など、ページを開いた後に JavaScript でファイルを出すもの）から
+      // ファイルを取り出せなかったときは、ページの表紙（og:image）だけでも並べる（タップでその置き場を開く）
+      if (shareName && wantsVideo && !item.root && !fresh.some((m) => m.kind !== "image") && !rest.some((m) => m.kind !== "image")) {
+        events.push({ type: "gated", url: finalUrl, thumb: ogImage, title: extracted.title && !extracted.title.includes(shareName) ? `${shareName}：${extracted.title}` : (extracted.title ?? shareName) });
+        thumbOnlyPages++;
+      }
       if (item.root) {
         const message = renderError
           ? `ブラウザで開けませんでした（${renderError.slice(0, 80)}）`
@@ -1713,6 +1753,10 @@ export async function* crawl(
       // Gofile だけを拾うページ（gofile-douga と一緒に読む X の投稿の検索など）からは、ふつうのリンクは辿らない。
       // 取っておく（範囲を広げるときに使う）こともしない。Gofile のリンクは上で読む列に入れてある
       if (onlyGofile) {
+        // ほかの置き場の共有ページ（ギガファイル便・firestorage・pixeldrain のリストなど）は、Gofile と同じく読む列に入れる
+        for (const l of links) {
+          if (isSharePage(l.url) && !hostSkipped(undefined, l.url)) enqueue(l.url, 0, lastRank + 1, 5, undefined, 0, false, finalUrl);
+        }
         // X の短縮リンク（t.co）の行き先を調べて、Gofile の番号を拾う。
         // X の画面では、投稿の最後の URL はカード（題名と画像だけ）になり、Gofile の番号が文から消えるため
         // （ログインした X の検索からブックマークレットで送られてきたページ・Yahoo! リアルタイム検索の結果のページ）
@@ -1727,6 +1771,7 @@ export async function* crawl(
               if (!target) continue;
               resolved++;
               for (const id of findGofileIds(target, 5)) ids.add(id);
+              if (isSharePage(target) && !hostSkipped(undefined, target)) enqueue(target, 0, lastRank + 1, 5, undefined, 0, false, finalUrl);
             }
           };
           await Promise.all(Array.from({ length: Math.min(8, codes.length) }, worker));
