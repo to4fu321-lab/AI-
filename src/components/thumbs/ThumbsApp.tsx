@@ -125,7 +125,7 @@ interface Job {
   locked?: { id: string; wrong?: boolean }[];
 }
 
-type Filter = "all" | "image" | "video" | "new" | "dead";
+type Filter = "all" | "image" | "video" | "new" | "alive" | "dead";
 /**
  * 一覧の並び順（found：見つけた順 / popular：置き場のダウンロード回数が多い順 / uploaded：置き場に上がったのが新しい順 /
  * long・short：動画の長さ / big・small：ファイルの大きさ）
@@ -425,6 +425,26 @@ const isFresh = (item: MediaItem, now: number) => typeof item.checked === "numbe
 
 type LinkState = "yes" | "no" | "unknown";
 
+const MIN_MS = 60 * 1000;
+const HOUR_MS = 60 * MIN_MS;
+/** Gofile のファイルか（消されるのが早いので、こまめに確かめる） */
+const isGofile = (item: MediaItem) => !!item.cookie || /(^|\.)gofile\.io\//i.test(item.src.replace(/^https?:\/\//, "")) || /gofile\.io\//i.test(item.pageUrl);
+/** 画面に見えた動画を、もう一度確かめるまでの時間（生存確認） */
+const recheckAfter = (item: Item) => (item.dead ? 6 * HOUR_MS : isGofile(item) ? 30 * MIN_MS : 3 * HOUR_MS);
+/** 画面に見えた（または開いた）ときに、確かめ直したほうがよいか */
+const needsRecheck = (item: Item, now: number, within?: number) =>
+  item.kind !== "image" && (typeof item.checked !== "number" || now - item.checked >= (within ?? recheckAfter(item)));
+/** 「生きている」と言ってよい確認の新しさ（🟢 の印・「🟢 生存」の絞り込み） */
+const ALIVE_MS = HOUR_MS;
+const isAlive = (item: Item, now: number) => !item.dead && item.kind !== "image" && typeof item.checked === "number" && now - item.checked < ALIVE_MS;
+/** 「27分前」のような書き方 */
+function agoLabel(ms: number): string {
+  if (ms < MIN_MS) return "たった今";
+  if (ms < HOUR_MS) return `${Math.floor(ms / MIN_MS)}分前`;
+  if (ms < 24 * HOUR_MS) return `${Math.floor(ms / HOUR_MS)}時間前`;
+  return `${Math.floor(ms / (24 * HOUR_MS))}日前`;
+}
+
 /**
  * リンク切れの確認（サーバーに聞く）。同時に 4 件まで。結果はこの画面を開いている間だけ覚えておく。
  * 以前に取得して保存してあった画像・動画を、表示する前に確かめ直すのに使う
@@ -453,8 +473,8 @@ function checkLink(item: MediaItem): Promise<LinkState> {
       }
     })();
     linkChecks.set(item.src, job);
-    // 確かめられなかったものは、次に聞かれたらもう一度試す
-    void job.then((r) => r === "unknown" && linkChecks.delete(item.src));
+    // 同じものを同時に聞かないためだけに覚える（終わったら忘れ、次に聞かれたら確かめ直す＝生存確認）
+    void job.finally(() => linkChecks.delete(item.src));
   }
   return job;
 }
@@ -1521,6 +1541,40 @@ export function ThumbsApp() {
   };
 
   const hideItem = useCallback((id: string) => setItems((l) => l.filter((i) => i.id !== id)), []);
+
+  // --- 生存確認：画面に見えた動画・開いた動画を、時間がたっていたら確かめ直す ---
+  /** 1 分ごとに進む時計（「27分前」の表示と「🟢 生存」の絞り込み用） */
+  const [clock, setClock] = useState(0);
+  useEffect(() => {
+    const tick = () => setClock(Date.now());
+    const first = setTimeout(tick, 0);
+    const timer = setInterval(tick, MIN_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, []);
+  /** いま確かめている最中の動画（開いている画面に「確認中…」を出す） */
+  const [checkingIds, setCheckingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const recheck = useCallback((item: Item, show = false): Promise<LinkState> => {
+    if (show) setCheckingIds((s) => new Set(s).add(item.id));
+    return checkLink(item).then((r) => {
+      const at = Date.now();
+      if (r === "yes") setItems((l) => l.map((i) => (i.id === item.id ? { ...i, checked: at, dead: undefined } : i)));
+      else if (r === "no") setItems((l) => l.map((i) => (i.id === item.id ? { ...i, checked: at, dead: i.dead ?? at } : i)));
+      if (show)
+        setCheckingIds((s) => {
+          const n = new Set(s);
+          n.delete(item.id);
+          return n;
+        });
+      return r;
+    });
+  }, []);
+  /** サムネが画面に見えたとき：確かめてから時間がたっていれば、裏で確かめ直す */
+  const onSeen = useCallback((item: Item) => {
+    if (needsRecheck(item, Date.now())) void recheck(item);
+  }, [recheck]);
   /** リンク切れの印を付ける（一覧からは消さない。消すのは手動） */
   const markDead = useCallback(
     (id: string) => setItems((l) => l.map((i) => (i.id === id && !i.dead ? { ...i, dead: Date.now(), checked: Date.now() } : i))),
@@ -1829,12 +1883,14 @@ export function ThumbsApp() {
               ? newSince > 0 && (i.addedAt ?? 0) >= newSince
               : filter === "dead"
                 ? !!i.dead
+                : filter === "alive"
+                  ? isAlive(i, clock)
                 : filter === "image"
                   ? i.kind === "image"
                   : i.kind !== "image")) &&
           (!jobFilter || i.jobId === jobFilter),
       ).sort(compareBy(sort)),
-    [shown, filter, jobFilter, newSince, sort],
+    [shown, filter, jobFilter, newSince, sort, clock],
   );
   const viewerIndex = viewerId ? visible.findIndex((i) => i.id === viewerId) : -1;
   const viewer = viewerIndex >= 0 ? viewerIndex : null;
@@ -1844,8 +1900,9 @@ export function ThumbsApp() {
     const video = scoped.filter(isVideoLike).length;
     const fresh = newSince > 0 ? scoped.filter((i) => (i.addedAt ?? 0) >= newSince).length : 0;
     const dead = scoped.filter((i) => i.dead).length;
-    return { all: scoped.length, image: scoped.length - video, video, new: fresh, dead };
-  }, [shown, jobFilter, newSince]);
+    const alive = scoped.filter((i) => isAlive(i, clock)).length;
+    return { all: scoped.length, image: scoped.length - video, video, new: fresh, alive, dead };
+  }, [shown, jobFilter, newSince, clock]);
 
   /**
    * 「サイトで開く」のタイルのうち、もう動画が取れているページ（前の取得で読めた・X の投稿の番号が同じ）は出さない。
@@ -2228,10 +2285,11 @@ export function ThumbsApp() {
                 ["image", "🖼 画像"],
                 ["video", "🎬 動画"],
                 ["new", "🆕 新着"],
+                ["alive", "🟢 生存"],
                 ["dead", "⚠ リンク切れ"],
               ] as const
             )
-              .filter(([value]) => (value !== "new" && value !== "dead") || counts[value] > 0 || filter === value)
+              .filter(([value]) => (value !== "new" && value !== "dead" && value !== "alive") || counts[value] > 0 || filter === value)
               .map(([value, label]) => (
               <button
                 key={value}
@@ -2424,6 +2482,8 @@ export function ThumbsApp() {
                 onDead={markDead}
                 revive={revive.get(rkOf(item) ?? "")}
                 onDuration={setDuration}
+                clock={clock}
+                onSeen={onSeen}
               />
             </li>
           ))}
@@ -2487,6 +2547,9 @@ export function ThumbsApp() {
           onIndex={setViewer}
           onClose={() => setViewer(null)}
           onBroken={(id) => markDead(id)}
+          clock={clock}
+          checking={checkingIds}
+          onRecheck={recheck}
           reviveOn={reviveOn}
           revive={revive}
           driveOn={!!drive?.connected}
@@ -2865,7 +2928,13 @@ function Thumb({
   onDead,
   revive,
   onDuration,
+  clock,
+  onSeen,
 }: {
+  /** 1 分ごとに進む時計（🟢 の印に「何分前に確かめたか」を出す） */
+  clock: number;
+  /** 画面に見えた（生存確認のきっかけ） */
+  onSeen: (item: Item) => void;
   /** 今回の取得で増えたもの（NEW の印と枠を付ける） */
   isNew: boolean;
   /** 読み込めなかった画像に、リンク切れの印を付ける */
@@ -2912,6 +2981,21 @@ function Thumb({
     io.observe(el);
     return () => io.disconnect();
   }, [needCapture, needDuration, visible]);
+
+  // 生存確認：動画のサムネが画面に入るたびに知らせる（確かめ直すかは親が時間を見て決める）
+  const seen = useRef(onSeen);
+  useEffect(() => {
+    seen.current = onSeen;
+  });
+  useEffect(() => {
+    if (item.kind === "image") return;
+    const el = ref.current;
+    if (!el) return;
+    const io = new IntersectionObserver(([entry]) => entry.isIntersecting && seen.current(item), { rootMargin: "100px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [item]);
+  const alive = clock > 0 && isAlive(item, clock);
 
   // 長さ：1 コマを作るときにわかればそれを使い、なければ動画の最初の情報だけ読んで調べる
   const report = useRef(onDuration);
@@ -3034,6 +3118,16 @@ function Thumb({
       >
         {small ? (video ? "🎬" : "🖼") : video ? "🎬 動画" : "🖼 画像"}
       </span>
+      {alive && (
+        <span
+          title={`リンクが生きていることを ${agoLabel(clock - (item.checked as number))} に確かめました`}
+          className={`absolute right-1 rounded-md bg-emerald-600/90 font-bold text-white shadow ${isNew ? (small ? "top-4" : "top-7") : "top-1"} ${
+            small ? "px-1 text-[8px]" : "px-1.5 py-0.5 text-[10px]"
+          }`}
+        >
+          {small || !large ? "🟢" : `🟢 ${agoLabel(clock - (item.checked as number))}`}
+        </span>
+      )}
       {((item.format && !small) || item.downloads !== undefined || (size && !small)) && (
         <span className="absolute bottom-1 left-1 flex max-w-[65%] items-center gap-0.5">
           {item.format && !small && <span className="min-w-0 truncate rounded bg-black/60 px-1 py-0.5 text-[9px] font-semibold text-white">{item.format}</span>}
@@ -3809,6 +3903,9 @@ function Viewer({
   onClose,
   onExclude,
   onBroken,
+  clock,
+  checking,
+  onRecheck,
   reviveOn,
   revive,
   driveOn,
@@ -3824,6 +3921,12 @@ function Viewer({
   onExclude: (host: string) => void;
   /** リンク切れで見られなかったものに、リンク切れの印を付ける（一覧には残す） */
   onBroken: (id: string) => void;
+  /** 1 分ごとに進む時計（「生存確認：27分前」の表示用） */
+  clock: number;
+  /** いま生存確認している最中の動画 */
+  checking: ReadonlySet<string>;
+  /** 生存確認する（show：確認中…を出す） */
+  onRecheck: (item: Item, show?: boolean) => Promise<LinkState>;
   /** 「復活したら保存」が使えるか（サーバーの保存先があるか） */
   reviveOn: boolean;
   revive: Map<string, ReviveRow>;
@@ -3851,6 +3954,21 @@ function Viewer({
   /** 「もう一度再生」を押した回数（再生の部品を作り直すため） */
   const [retry, setRetry] = useState(0);
   const touch = useRef<{ x: number; y: number } | null>(null);
+
+  // 開いたとき：10 分以上前に確かめたきりなら、すぐ確かめ直す（切れていればその場で「リンク切れ」の表示に変わる）
+  const recheckRef = useRef(onRecheck);
+  useEffect(() => {
+    recheckRef.current = onRecheck;
+  });
+  const openedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (openedRef.current === item.id) return;
+    openedRef.current = item.id;
+    if (saved || !needsRecheck(item, Date.now(), 10 * MIN_MS)) return;
+    void recheckRef.current(item, true);
+  }, [item, saved]);
+  const isChecking = checking.has(item.id);
+  const checkedAt = typeof item.checked === "number" ? item.checked : null;
 
   const go = useCallback(
     (delta: number) => {
@@ -4052,6 +4170,31 @@ function Viewer({
           ×
         </button>
       </div>
+
+      {item.kind !== "image" && !saved && (
+        <div className="flex items-center gap-2 px-3 pb-2 text-[11px]">
+          <span
+            className={`rounded-full px-2.5 py-1 font-bold ${
+              isChecking ? "bg-white/10 text-white/80" : item.dead ? "bg-red-500/25 text-red-200" : checkedAt ? "bg-emerald-500/20 text-emerald-200" : "bg-white/10 text-white/60"
+            }`}
+          >
+            {isChecking ? "🔍 生存確認中…" : item.dead ? "⚠ リンク切れ" : checkedAt ? "🟢 生存" : "⚪ 未確認"}
+          </span>
+          {!isChecking && checkedAt && clock > 0 && (
+            <span className="opacity-70">
+              確認：{agoLabel(Math.max(0, clock - checkedAt))}（{new Date(checkedAt).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）
+            </span>
+          )}
+          <button
+            type="button"
+            disabled={isChecking}
+            onClick={() => void onRecheck(item, true)}
+            className="ml-auto rounded-full bg-white/10 px-2.5 py-1 font-semibold disabled:opacity-40"
+          >
+            🔄 今すぐ確認
+          </button>
+        </div>
+      )}
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
         {body}
