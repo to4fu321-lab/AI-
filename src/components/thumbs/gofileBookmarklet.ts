@@ -56,7 +56,9 @@ export function gofileTokenBookmarklet(appOrigin: string): string {
 const X_BODY = String.raw`(function(o){
 if(!/(^|\.)(x|twitter)\.com$/.test(location.hostname)){alert('X（x.com）の検索結果を開いてから押してください');return;}
 if(window.__thumbsGofile){window.__thumbsGofile.send();return;}
-var ids={},n=0,tco={},nt=0,posts={},np=0,done={},timer=null;
+var ids={},n=0,tco={},nt=0,posts={},np=0,done={},timer=null,vids={},nv=0;
+var q='';try{q=new URLSearchParams(location.search).get('q')||'';}catch(e){}
+var vmode=/filter:(native_video|videos|media)/i.test(q);
 var box=document.createElement('div');
 box.style.cssText='position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:2147483647;background:#0ea5e9;color:#fff;font:bold 13px sans-serif;padding:8px 8px 8px 14px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,.3);display:flex;align-items:center;gap:8px;max-width:94vw';
 var label=document.createElement('span');
@@ -97,6 +99,8 @@ function grab(){
     var link=a.querySelector('a[href*="/status/"] time');
     var pid=(link&&link.parentNode&&link.parentNode.getAttribute('href'))||'';
     if(pid&&!posts[pid]){posts[pid]=1;np++;}
+    if(vmode&&pid&&a.querySelector('video,[data-testid="videoPlayer"],[data-testid="videoComponent"]')){var vm=/\/status\/(\d{8,20})/.exec(pid);if(vm&&!vids[vm[1]]){vids[vm[1]]=1;nv++;}}
+    if(vmode)return;
     if(pid&&(done[pid]||0)>=4)return;
     done[pid]=(done[pid]||0)+1;
     var text='';a.querySelectorAll('a[href],[title]').forEach(function(x){text+=' '+(x.getAttribute('title')||'')+' '+(x.getAttribute('href')||'')+' '+(x.textContent||'');});
@@ -109,6 +113,7 @@ function grab(){
   });
 }
 function show(){
+  if(vmode){label.textContent='🎬 動画の投稿 '+nv+' 件（投稿 '+np+' 件）下へスクロールしてください';return;}
   label.textContent='🔎 Gofile '+n+' 件'+(nt?'＋短縮 '+nt+' 件':'')+'（投稿 '+np+' 件）下へスクロールしてください';
 }
 function later(){if(timer)return;timer=setTimeout(function(){timer=null;try{grab();}catch(e){}show();},1000);}
@@ -117,6 +122,12 @@ function stop(){window.removeEventListener('scroll',later);watch.disconnect();cl
 function send(){
   try{grab();}catch(e){}
   stop();
+  if(vmode){
+    var vl=Object.keys(vids);
+    if(!vl.length){alert('動画の投稿が見つかりませんでした（検索結果が表示されてから、もう一度押してください）');return;}
+    location.href=o+'/thumbs#x-videos='+vl.slice(0,400).join(',')+'&v=3&from='+encodeURIComponent(location.href.slice(0,500));
+    return;
+  }
   var list=Object.keys(ids),codes=Object.keys(tco);
   if(!list.length&&!codes.length){alert('Gofile のリンクが見つかりませんでした（検索結果が表示されてから、もう一度押してください）');return;}
   location.href=o+'/thumbs#gofile-ids='+list.slice(0,300).join(',')+'&tco='+codes.slice(0,300).join(',')+'&v=3&from='+encodeURIComponent(location.href.slice(0,500));
@@ -131,6 +142,81 @@ grab();show();
 
 export function xGofileBookmarklet(appOrigin: string): string {
   return `javascript:${X_BODY.replace(/\n\s*/g, "")}(${JSON.stringify(appOrigin)});`;
+}
+
+/**
+ * X の検索：動画（X に直接上げられた動画）の付いた投稿。word は検索する言葉（空なら動画の投稿すべて）。
+ * hours：何時間以内か（0 なら期間を決めない）。latest：新しい順（false なら話題の順）
+ */
+export function xVideoSearchUrl(word: string, hours: number, latest: boolean): string {
+  const q = [word.trim(), "filter:native_video", hours ? `within_time:${hours}h` : ""].filter(Boolean).join(" ");
+  return `https://x.com/search?q=${encodeURIComponent(q)}&src=typed_query${latest ? "&f=live" : "&f=top"}`;
+}
+
+/**
+ * どのサイトでも使える「ページを集めて送る」ブックマークレット。
+ * 押すと画面の上に帯（集めた数と「送る ▶」）が出る。自分の指でスクロールすると、出てきたリンク・サムネイル・動画を集め続ける
+ * （無限スクロールで古い部分が消えるページでも、見えた分は覚えておく）。
+ * 「人間かどうかの確認」が出るサイトでも、本人のブラウザで確認を通ってから使えば読める（このアプリのサーバーは、そのサイトを読みに行かない）。
+ * 「送る」で、このアプリを開いて、ページの中身と集めたものを渡す
+ */
+const PAGE_BODY = String.raw`(function(o){
+if(window.__thumbsPage){window.__thumbsPage.send();return;}
+var seen={},parts=[],n=0,timer=null;
+var box=document.createElement('div');
+box.style.cssText='position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:2147483647;background:#d946ef;color:#fff;font:bold 13px sans-serif;padding:8px 8px 8px 14px;border-radius:999px;box-shadow:0 4px 16px rgba(0,0,0,.3);display:flex;align-items:center;gap:8px;max-width:94vw';
+var label=document.createElement('span');
+var go=document.createElement('button');go.textContent='送る ▶';
+go.style.cssText='background:#fff;color:#a21caf;border:0;border-radius:999px;padding:6px 12px;font:bold 13px sans-serif;cursor:pointer';
+var no=document.createElement('button');no.textContent='×';no.setAttribute('aria-label','やめる');
+no.style.cssText='background:transparent;color:#fff;border:0;padding:6px 8px;font:bold 16px sans-serif;cursor:pointer';
+box.appendChild(label);box.appendChild(go);box.appendChild(no);
+document.body.appendChild(box);
+function abs(u){try{return new URL(u,location.href).href;}catch(e){return '';}}
+function esc(x){return String(x).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');}
+function add(key,html){if(seen[key]||n>=6000)return;seen[key]=1;parts.push(html);n++;}
+function src(el){return el.currentSrc||el.getAttribute('src')||el.getAttribute('data-src')||el.getAttribute('data-original')||'';}
+function grab(){
+  document.querySelectorAll('a[href]').forEach(function(a){
+    if(box.contains(a))return;
+    var h=abs(a.getAttribute('href'));if(!/^https?:/.test(h))return;
+    var img=a.querySelector('img'),t=img?abs(src(img)):'';
+    add('a'+h,'<a href="'+esc(h)+'" title="'+esc((a.getAttribute('title')||a.innerText||'').slice(0,150))+'">'+(t?'<img src="'+esc(t)+'">':'')+'</a>');
+  });
+  document.querySelectorAll('video,video source').forEach(function(v){
+    var s=src(v);if(!s||/^blob:/.test(s))return;s=abs(s);
+    var p=v.getAttribute&&v.getAttribute('poster');
+    add('v'+s,'<video src="'+esc(s)+'"'+(p?' poster="'+esc(abs(p))+'"':'')+'></video>');
+  });
+  document.querySelectorAll('iframe[src]').forEach(function(f){var s=abs(f.getAttribute('src'));if(/^https?:/.test(s))add('f'+s,'<iframe src="'+esc(s)+'"></iframe>');});
+  document.querySelectorAll('img').forEach(function(i){var s=abs(src(i));if(/^https?:/.test(s)&&(i.naturalWidth||i.width||0)>=120)add('i'+s,'<img src="'+esc(s)+'">');});
+}
+function show(){label.textContent='📥 '+n+' 件を集めました・下へスクロールしてください';}
+function later(){if(timer)return;timer=setTimeout(function(){timer=null;try{grab();}catch(e){}show();},800);}
+var watch=new MutationObserver(later);
+function stop(){window.removeEventListener('scroll',later);watch.disconnect();clearTimeout(timer);box.remove();delete window.__thumbsPage;}
+function send(){
+  try{grab();}catch(e){}
+  var w=window.open(o+'/thumbs#import');
+  if(!w){alert('ポップアップを許可してください（許可してから、もう一度「送る」を押してください）');return;}
+  stop();
+  var h=document.documentElement.outerHTML.slice(0,1500000)+'
+<div id="thumbs-collected">'+parts.join('
+').slice(0,1000000)+'</div>';
+  var u=location.href;
+  function f(e){if(e.origin===o&&e.data==='thumbs-ready'){w.postMessage({type:'thumbs-import',url:u,html:h},o);removeEventListener('message',f);}}
+  addEventListener('message',f);
+}
+go.onclick=send;
+no.onclick=stop;
+window.__thumbsPage={send:send};
+window.addEventListener('scroll',later,{passive:true});
+watch.observe(document.body,{childList:true,subtree:true});
+grab();show();
+})`;
+
+export function pageCollectBookmarklet(appOrigin: string): string {
+  return `javascript:${PAGE_BODY.replace(/\n\s*/g, "")}(${JSON.stringify(appOrigin)});`;
 }
 
 /** X の検索：Gofile のリンクを含む投稿を、新しい順に（hours 時間以内） */

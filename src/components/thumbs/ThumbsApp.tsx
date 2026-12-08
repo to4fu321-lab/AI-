@@ -10,7 +10,7 @@ import { isItemExcluded, MAX_EXCLUDES, normalizeRule } from "@/lib/thumbs/exclud
 import { videoApiUrls } from "@/lib/thumbs/videoApis";
 import { reviveKeyOf } from "@/lib/thumbs/reviveKey";
 import { codecName, codecProbes, readMediaInfo } from "@/lib/thumbs/mp4Info";
-import { xGofileBookmarklet, xGofileSearchUrl } from "./gofileBookmarklet";
+import { pageCollectBookmarklet, xGofileBookmarklet, xGofileSearchUrl, xVideoSearchUrl } from "./gofileBookmarklet";
 import { findGofileIds } from "@/lib/thumbs/gofileText";
 import { Library, MAX_HISTORY, MAX_SITES, type CrawlSettings, type HistoryEntry, type SavedSite } from "./Library";
 
@@ -1041,6 +1041,29 @@ export function ThumbsApp() {
     }, 1500);
     return () => clearTimeout(t);
   }, []);
+  // --- X の検索結果から集めた動画の投稿を受け取る（#x-videos=投稿の番号,…&from=…）。投稿の番号から動画を取り出す ---
+  useEffect(() => {
+    if (!location.hash.startsWith("#x-videos=")) return;
+    const params = new URLSearchParams(location.hash.slice(1).slice(0, 12000));
+    window.history.replaceState(null, "", location.pathname + location.search);
+    const ids = [...new Set((params.get("x-videos") ?? "").split(",").filter((x) => /^\d{8,20}$/.test(x)))].slice(0, 400);
+    if (!ids.length) return;
+    let from = "https://x.com/search";
+    const f = params.get("from") ?? "";
+    if (/^https:\/\/(?:x|twitter)\.com\//.test(f)) from = f;
+    // サーバーは 1 回に 80 件まで投稿を聞くので、80 件ずつ順に取得する（X のページは読みに行かず、投稿の番号だけを使う）
+    const t = setTimeout(() => {
+      void (async () => {
+        for (let at = 0; at < ids.length; at += 80) {
+          const part = ids.slice(at, at + 80);
+          const html = `<html><body>${part.map((id) => `<a href="https://x.com/i/status/${id}">https://x.com/i/status/${id}</a>`).join("\n")}</body></html>`;
+          const url = ids.length > 80 ? `${from}#${at / 80 + 1}` : from;
+          await startJobRef.current(url, { depth: 0, maxPages: 5, maxPagination: 0, crossSite: true, render: "off", kinds: "video", robots: true }, undefined, html);
+        }
+      })();
+    }, 1500);
+    return () => clearTimeout(t);
+  }, []);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 画面に出してから、このアプリのアドレスを入れる
     setAppOrigin(location.origin);
@@ -1291,9 +1314,8 @@ export function ThumbsApp() {
   };
 
   /** ブックマークに登録して使う「このページをサムネ収集に送る」ボタンの中身 */
-  const bookmarklet = appOrigin
-    ? `javascript:(function(){var o=${JSON.stringify(appOrigin)};var w=window.open(o+'/thumbs#import');if(!w){alert('ポップアップを許可してください');return;}var h=document.documentElement.outerHTML.slice(0,2500000);var u=location.href;function f(e){if(e.origin===o&&e.data==='thumbs-ready'){w.postMessage({type:'thumbs-import',url:u,html:h},o);removeEventListener('message',f);}}addEventListener('message',f);})();`
-    : "";
+  // （押すと画面の上に帯が出て、自分でスクロールした分も集め続ける。「送る」でこのアプリへ）
+  const bookmarklet = appOrigin ? pageCollectBookmarklet(appOrigin) : "";
   const [copied, setCopied] = useState(false);
 
   const onSubmit = (e: React.FormEvent) => {
@@ -1995,7 +2017,12 @@ export function ThumbsApp() {
             <ol className="mt-2 list-decimal space-y-1 pl-5 leading-relaxed">
               <li>下の「コードをコピー」を押す</li>
               <li>ブラウザで適当なページをブックマークに追加し、そのブックマークを編集して、アドレス（URL）の欄をコピーしたコードに置き換える（名前は「サムネ収集に送る」など）</li>
-              <li>動画のあるページを開いた状態で、そのブックマークを選ぶ → このアプリが開いて、取得が始まります</li>
+              <li>動画のあるページを開いた状態で、そのブックマークを選ぶ → 画面の上にピンクの帯（集めた数と「送る ▶」）が出ます</li>
+              <li>
+                <b>自分の指で下へスクロール</b>すると、出てきた動画・サムネ・リンクを集め続けます（「人間かどうかの確認」が出たら、先に自分で確認を通ってください）
+              </li>
+              <li>「送る ▶」（またはもう一度ブックマーク）を押す → このアプリが開いて、取得が始まります。やめるときは「×」</li>
+              <li>2026 年 12 月の更新でスクロールしながら集められるようになりました。前に作ったブックマークは、コードをコピーし直して入れ替えてください</li>
             </ol>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <button
@@ -2720,6 +2747,11 @@ function GatedPages({ pages, newSince }: { pages: Gated[]; newSince: number }) {
           ? `📱 アプリでしか再生できない動画 ${pages.length} 件。タップすると ${pages[0].app} を開きます`
           : `🔐 このアプリでは再生できなかったもの ${pages.length} 件。タップすると動画（わからないときはサイト）を直接開きます`}
       </p>
+      {!pages.every((g) => g.app) && (
+        <p className="mb-1.5 text-[11px] text-neutral-400">
+          「人間かどうかの確認」が出るサイトは：タイルから開いて自分で確認を通る → ブックマーク「サムネ収集に送る」を押す → 指でスクロール → 「送る ▶」。メニューの「📥 ブラウザで見ているページを送る」に作り方があります
+        </p>
+      )}
       <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
         {shown.map((g) => (
           <li key={g.url}>
@@ -3146,31 +3178,72 @@ function VideoPlayer({ item, onGiveUp, onStage }: { item: Item; onGiveUp: (code?
 function XHunt({ appOrigin }: { appOrigin: string }) {
   const [hours, setHours] = useState(5);
   const [copied, setCopied] = useState(false);
+  /** 探すもの：gofile（Gofile のリンクの投稿）/ video（X に直接上げられた動画の投稿） */
+  const [mode, setMode] = useState<"gofile" | "video">("gofile");
+  const [word, setWord] = useState("");
+  const [latest, setLatest] = useState(true);
   const code = appOrigin ? xGofileBookmarklet(appOrigin) : "";
+  const sel = "rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100";
+  const href = mode === "gofile" ? xGofileSearchUrl(hours || 72) : xVideoSearchUrl(word, hours, latest);
   return (
     <div className="basis-full space-y-1.5 rounded-xl border border-neutral-200 px-3 py-2 text-xs dark:border-neutral-800">
+      <div className="flex gap-1" role="tablist" aria-label="X で探すもの">
+        {(
+          [
+            ["gofile", "Gofile のリンク"],
+            ["video", "🎬 動画の投稿"],
+          ] as const
+        ).map(([v, label]) => (
+          <button
+            key={v}
+            type="button"
+            role="tab"
+            aria-selected={mode === v}
+            onClick={() => setMode(v)}
+            className={`rounded-full px-3 py-1 font-bold ${mode === v ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "bg-neutral-200/70 dark:bg-neutral-800"}`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {mode === "video" && (
+        <input
+          type="search"
+          value={word}
+          onChange={(e) => setWord(e.target.value)}
+          placeholder="探す言葉（空なら動画の投稿すべて）・例：猫 -広告"
+          aria-label="X で探す言葉"
+          className="w-full rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-sm text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
+        />
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <a
-          href={xGofileSearchUrl(hours)}
+          href={href}
           target="_blank"
           rel="noopener noreferrer"
           className="rounded-full bg-black px-4 py-2 font-bold text-white shadow-sm active:scale-95 dark:bg-white dark:text-black"
         >
-          𝕏 で最新の Gofile を探す
+          {mode === "gofile" ? "𝕏 で最新の Gofile を探す" : "𝕏 で動画の投稿を探す"}
         </a>
-        <select
-          value={hours}
-          onChange={(e) => setHours(Number(e.target.value))}
-          aria-label="何時間以内の投稿か"
-          className="rounded-md border border-neutral-200 bg-white px-1.5 py-1 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100"
-        >
-          {[1, 3, 5, 12, 24, 72].map((h) => (
+        <select value={hours} onChange={(e) => setHours(Number(e.target.value))} aria-label="何時間以内の投稿か" className={sel}>
+          {[1, 3, 5, 12, 24, 72, 168, ...(mode === "video" ? [0] : [])].map((h) => (
             <option key={h} value={h}>
-              {h < 24 ? `${h}時間以内` : `${h / 24}日以内`}
+              {h === 0 ? "期間を決めない" : h < 24 ? `${h}時間以内` : `${h / 24}日以内`}
             </option>
           ))}
         </select>
+        {mode === "video" && (
+          <select value={latest ? "live" : "top"} onChange={(e) => setLatest(e.target.value === "live")} aria-label="並び順" className={sel}>
+            <option value="live">新しい順</option>
+            <option value="top">話題の順</option>
+          </select>
+        )}
       </div>
+      {mode === "video" && (
+        <p className="text-[11px] text-neutral-400">
+          X に直接上げられた動画の投稿だけを探します。検索結果が出たら、下のブックマーク「X から Gofile を集める」を押して、指でスクロール → 「送る ▶」で動画を取り出します（同じブックマークで、動画の投稿を集めます）
+        </p>
+      )}
       <details>
         <summary className="cursor-pointer text-[11px] text-neutral-500">使い方（X は、あなたのブラウザでログインして検索します）</summary>
         <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-[11px] leading-relaxed text-neutral-400">
