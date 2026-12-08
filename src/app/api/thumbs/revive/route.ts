@@ -1,5 +1,6 @@
 import { guardApi } from "@/lib/access/locks";
 import { dbConfigured } from "@/lib/thumbs/db";
+import { inWindow, loadAutoSave } from "@/lib/thumbs/autoSave";
 import { isPrint, listRevive, reservePrints, reviveConfigured, saveFound, setTarget, unwatchPrints, watchPrints } from "@/lib/thumbs/revive";
 
 /**
@@ -79,7 +80,11 @@ export async function POST(request: Request) {
     if (body.action === "target") return Response.json({ changed: await setTarget(fps, targetOf(body.target) ?? null) });
     if (body.action === "unwatch") return Response.json({ removed: await unwatchPrints(fps, false) });
     if (body.action === "delete") return Response.json({ removed: await unwatchPrints(fps, true) });
-    if (body.action === "save") return Response.json(await saveFound((maxDuration - 20) * 1000));
+    if (body.action === "save") {
+      // 自動保存の予約は、決めた時間帯（夜中など）のときだけ
+      const auto = await loadAutoSave();
+      return Response.json(await saveFound((maxDuration - 20) * 1000, { skipAuto: !auto.on || !inWindow(auto) }));
+    }
     return Response.json({ error: "action が正しくありません" }, { status: 400 });
   } catch (err) {
     return Response.json({ error: err instanceof Error ? err.message.slice(0, 200) : String(err) }, { status: 500 });

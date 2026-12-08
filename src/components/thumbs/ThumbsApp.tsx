@@ -44,6 +44,8 @@ type ReviveRow = {
   driveId?: string | null;
   /** device：本体に綺麗に保存したい印（サーバーは一時保存して知らせる。本体に移したら一時保存を消す） */
   target?: "device" | null;
+  /** 自動巡回で見つけて自動で保存の予約に入れたもの（決めた時間帯にサーバーが保存する） */
+  auto?: boolean;
 };
 
 const REVIVE_API = "/api/thumbs/revive";
@@ -1542,7 +1544,8 @@ export function ThumbsApp() {
     setReviveOn(true);
     setRevive(new Map((data.rows ?? []).map((r) => [r.fp, r])));
     // 巡回・取得で見つけたまま保存されていないものがあれば、今すぐ保存してもらう（巡回を待たずに）
-    if (!reviveSaving.current && (data.rows ?? []).some((r) => r.status === "found")) {
+    // （自動保存の予約は、決めた時間帯に巡回が保存するので、ここでは頼まない）
+    if (!reviveSaving.current && (data.rows ?? []).some((r) => r.status === "found" && !r.auto)) {
       reviveSaving.current = true;
       void fetch("/api/thumbs/revive", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "save" }) })
         .catch(() => null)
@@ -2047,6 +2050,7 @@ export function ThumbsApp() {
               </button>
             )}
             {serverPatrol && <PushToggle />}
+            {serverPatrol && <AutoSavePanel driveOn={!!drive?.connected} />}
             {knownCount > 0 && (
               <span className="flex items-center gap-2 text-[11px] text-neutral-400">
                 読んだ Gofile フォルダ {knownCount} 件を覚えています（次からは聞きません・3 日で忘れます）
@@ -3388,6 +3392,118 @@ function KeepPanel({
       <p className="opacity-70">
         ヒント：並び順を「⬇ 人気順」や「💾 大きい順」にしてから使うと、残す価値の高いものから保存できます。綺麗なまま本体に残したい動画は、開いて「📱 復活したら本体に綺麗に保存したい」を押してください。
       </p>
+    </div>
+  );
+}
+
+type AutoSaveCfg = { on: boolean; from: number; to: number; perDay: number; maxMB: number };
+
+/**
+ * 🌙 自動保存：サーバーの自動巡回で新しく見つけた動画を、決めた時間帯（夜中など）に、元の画質のまま自動で保存する。
+ * 設定はサーバーに置く（どの端末から変えても同じ）
+ */
+function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
+  const [cfg, setCfg] = useState<AutoSaveCfg | null>(null);
+  const [today, setToday] = useState(0);
+  const [usable, setUsable] = useState(true);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void fetch(`/api/thumbs/patrol?since=${Date.now()}`)
+      .then((r) => r.json())
+      .then((d: { autoSave?: AutoSaveCfg; autoToday?: number; saveTarget?: boolean }) => {
+        if (!alive) return;
+        if (d.autoSave) setCfg(d.autoSave);
+        setToday(d.autoToday ?? 0);
+        setUsable(d.saveTarget !== false);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (!cfg) return null;
+  const change = async (patch: Partial<AutoSaveCfg>) => {
+    const next = { ...cfg, ...patch };
+    setCfg(next);
+    setSaving(true);
+    await fetch("/api/thumbs/patrol", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ autoSave: next }) }).catch(() => null);
+    setSaving(false);
+  };
+  const sel = "rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100";
+  const windowValue = cfg.from === cfg.to ? "always" : `${cfg.from}-${cfg.to}`;
+  const WINDOWS: [string, string][] = [
+    ["always", "いつでも（見つけたらすぐ）"],
+    ["0-6", "夜中だけ（0〜6 時）"],
+    ["1-7", "夜中だけ（1〜7 時）"],
+    ["2-8", "夜中だけ（2〜8 時）"],
+    ["22-6", "夜だけ（22〜6 時）"],
+  ];
+  return (
+    <div className="w-full space-y-1.5 rounded-lg bg-indigo-50 px-2.5 py-2 text-[11px] text-indigo-950 dark:bg-indigo-950/30 dark:text-indigo-100">
+      <label className="flex items-center gap-1.5 font-bold">
+        <input type="checkbox" checked={cfg.on} disabled={!usable} onChange={(e) => void change({ on: e.target.checked })} className="accent-indigo-600" />
+        🌙 新しく見つけた動画を自動で保存する
+        {saving && <span className="font-normal opacity-60">保存中…</span>}
+      </label>
+      {!usable && <p className="text-red-600 dark:text-red-300">保存先（Google ドライブ・Vercel Blob）がないため使えません。リンク切れの欄の「Google ドライブをつなぐ」から設定してください</p>}
+      {cfg.on && (
+        <>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <label className="flex items-center gap-1">
+              保存する時間
+              <select
+                value={windowValue}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "always") return void change({ from: 0, to: 0 });
+                  const [from, to] = v.split("-").map(Number);
+                  void change({ from, to });
+                }}
+                className={sel}
+              >
+                {WINDOWS.some(([v]) => v === windowValue) ? null : <option value={windowValue}>{`${cfg.from}〜${cfg.to} 時`}</option>}
+                {WINDOWS.map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              1 日
+              <select value={cfg.perDay} onChange={(e) => void change({ perDay: Number(e.target.value) })} className={sel}>
+                {[5, 10, 20, 50, 100, 200].map((n) => (
+                  <option key={n} value={n}>
+                    {n} 本まで
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1">
+              1 本
+              <select value={cfg.maxMB} onChange={(e) => void change({ maxMB: Number(e.target.value) })} className={sel}>
+                {[
+                  [200, "200MB"],
+                  [500, "500MB"],
+                  [1000, "1GB"],
+                  [2000, "2GB"],
+                  [0, "制限なし"],
+                ].map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                    {v ? " まで" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <p className="opacity-75">
+            自動巡回（登録サイト）で新しく見つけた動画を、{driveOn ? "📁 Google ドライブ" : "サーバーの保管場所"}に元の画質のまま保存します。
+            見つけたらすぐ予約し、保存は決めた時間に行います。保存したらプッシュ通知（🌙 自動保存 N 本）でお知らせします。今日の予約 {today} / {cfg.perDay} 本
+          </p>
+        </>
+      )}
     </div>
   );
 }

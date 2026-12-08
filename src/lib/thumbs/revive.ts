@@ -46,6 +46,8 @@ export interface ReviveRow {
   driveId: string | null;
   /** device：本体に保存したい印（保存したら知らせる。ドライブは本体に移すまでの一時置き場） */
   target: "device" | null;
+  /** 自動巡回で見つけて、自動で保存の予約に入れたもの（決めた時間帯に保存する） */
+  auto: boolean;
 }
 
 export type ReviveTarget = "device" | null;
@@ -88,8 +90,9 @@ export async function listRevive(): Promise<ReviveRow[]> {
     found_at: string | null;
     blob_path: string | null;
     target: string | null;
+    auto: boolean;
   }>(
-    `select fp, status, title, thumb, size, note, blob_path, target,
+    `select fp, status, title, thumb, size, note, blob_path, target, auto,
             extract(epoch from saved_at) * 1000 as saved_at, extract(epoch from found_at) * 1000 as found_at
      from thumbs_revive order by updated_at desc limit 5000`,
   );
@@ -104,6 +107,7 @@ export async function listRevive(): Promise<ReviveRow[]> {
     foundAt: x.found_at === null ? null : Math.round(Number(x.found_at)),
     driveId: x.blob_path?.startsWith("drive:") ? x.blob_path.slice(6) : null,
     target: x.target === "device" ? "device" : null,
+    auto: !!x.auto,
   }));
 }
 
@@ -141,6 +145,7 @@ export async function watchPrints(
  */
 export async function reservePrints(
   list: { fp: string; src: string; pageUrl?: string; referer?: string; cookie?: string; title?: string; thumb?: string; duration?: number; target?: ReviveTarget }[],
+  auto = false,
 ): Promise<number> {
   const pool = await db();
   if (!pool) return 0;
@@ -149,14 +154,14 @@ export async function reservePrints(
     if (!isPrint(w.fp) || !/^https?:\/\//.test(w.src)) continue;
     const duration = typeof w.duration === "number" && Number.isFinite(w.duration) && w.duration > 0 ? w.duration : null;
     const r = await pool.query(
-      `insert into thumbs_revive (fp, status, title, thumb, page_url, name_key, duration, target, found_src, found_page, found_referer, found_cookie, found_at)
-       values ($1, 'found', $2, $3, $4, $5, $6, $7, $8, $4, $9, $10, now())
+      `insert into thumbs_revive (fp, status, title, thumb, page_url, name_key, duration, target, found_src, found_page, found_referer, found_cookie, found_at, auto)
+       values ($1, 'found', $2, $3, $4, $5, $6, $7, $8, $4, $9, $10, now(), $11)
        on conflict (fp) do update set
          status = 'found', found_src = excluded.found_src, found_page = excluded.found_page, found_referer = excluded.found_referer,
          found_cookie = excluded.found_cookie, found_at = now(), note = null, tries = 0, updated_at = now(),
          target = coalesce(excluded.target, thumbs_revive.target),
          title = coalesce(thumbs_revive.title, excluded.title), thumb = coalesce(thumbs_revive.thumb, excluded.thumb)
-       where thumbs_revive.status not in ('saved', 'saving')`,
+       where thumbs_revive.status not in ('saved', 'saving')${auto ? " and false" : ""}`,
       [
         w.fp,
         w.title?.slice(0, 300) ?? null,
@@ -168,6 +173,7 @@ export async function reservePrints(
         w.src.slice(0, 4000),
         (w.referer ?? w.pageUrl)?.slice(0, 2000) ?? null,
         w.cookie?.slice(0, 4000) ?? null,
+        auto,
       ],
     );
     n += r.rowCount ?? 0;
@@ -263,7 +269,7 @@ export async function noticeFound(items: MediaItem[], watched: Watched): Promise
 }
 
 /** 見つけた動画を、時間の許すかぎり Blob に保存する */
-export async function saveFound(budgetMs: number): Promise<{ saved: number; failed: number }> {
+export async function saveFound(budgetMs: number, opts: { skipAuto?: boolean } = {}): Promise<{ saved: number; failed: number }> {
   if (!reviveConfigured()) return { saved: 0, failed: 0 };
   const pool = await db().catch(() => null);
   if (!pool) return { saved: 0, failed: 0 };
@@ -274,6 +280,8 @@ export async function saveFound(budgetMs: number): Promise<{ saved: number; fail
   let failed = 0;
   /** 本体に保存したい印の付いたもので、この回に保存できたもの（題名。まとめて知らせる） */
   const forDevice: string[] = [];
+  /** 自動保存（夜中など）で保存できた本数 */
+  let autoSaved = 0;
   /** この回に試したもの（失敗したものは、この回ではもう試さない。次の回でやり直す） */
   const tried: string[] = [];
   for (;;) {
@@ -281,11 +289,12 @@ export async function saveFound(budgetMs: number): Promise<{ saved: number; fail
     if (left < 20000) break;
     // 1 件ずつ取る（同時に動いている巡回と取り合わないよう、取ったら保存中にする）
     const row = (
-      await pool.query<{ fp: string; found_src: string; found_referer: string | null; found_cookie: string | null; title: string | null; tries: number; target: string | null }>(
+      await pool.query<{ fp: string; found_src: string; found_referer: string | null; found_cookie: string | null; title: string | null; tries: number; target: string | null; auto: boolean }>(
         `update thumbs_revive set status = 'saving', updated_at = now(), tries = tries + 1
-         where fp = (select fp from thumbs_revive where status = 'found' and not (fp = any($1)) order by found_at asc limit 1 for update skip locked)
-         returning fp, found_src, found_referer, found_cookie, title, tries, target`,
-        [tried],
+         where fp = (select fp from thumbs_revive where status = 'found' and not (fp = any($1)) and not ($2 and auto)
+                     order by auto asc, found_at asc limit 1 for update skip locked)
+         returning fp, found_src, found_referer, found_cookie, title, tries, target, auto`,
+        [tried, !!opts.skipAuto],
       )
     ).rows[0];
     if (!row) break;
@@ -298,6 +307,7 @@ export async function saveFound(budgetMs: number): Promise<{ saved: number; fail
       );
       saved++;
       if (row.target === "device") forDevice.push(row.title || "動画");
+      else if (row.auto) autoSaved++;
       thumbsLog(`revive saved ${row.fp} ${result.size} bytes ${result.type}`);
     } catch (err) {
       const note = err instanceof Error ? err.message.slice(0, 200) : String(err);
@@ -306,6 +316,9 @@ export async function saveFound(budgetMs: number): Promise<{ saved: number; fail
       failed++;
       thumbsLog(`revive failed ${row.fp} ${note}`);
     }
+  }
+  if (autoSaved) {
+    await pushAll({ title: `🌙 自動保存 ${autoSaved} 本`, body: "巡回で見つけた新しい動画を、元の画質のまま保存しました", tag: "thumbs-auto" }).catch(() => 0);
   }
   // 本体に保存したい動画がそろったら知らせる（リンクがまた切れる前に、本体へ移してもらう）
   if (forDevice.length) {
