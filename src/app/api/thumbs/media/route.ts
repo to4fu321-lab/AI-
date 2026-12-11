@@ -4,9 +4,19 @@ import { checkMedia } from "@/lib/thumbs/probe";
 import { CookieJar, FetchBlockedError, safeFetch } from "@/lib/thumbs/safeFetch";
 import { isVagueType, looksLikePlaylist, mediaMime, readHead } from "@/lib/thumbs/sniff";
 import { isGigafileFile, primeGigafile } from "@/lib/thumbs/gigafile";
+import { meter, relayCapBytes, relayUse, relayUsedToday } from "@/lib/thumbs/relayMeter";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+
+/** サムネイル作り・長さ調べ（use=thumb）で 1 回に送る量の上限。動画全体を流さないように、頼まれた範囲をここまでに縮める */
+const THUMB_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * 再生（use=play・配信の断片）で 1 回に送る量の上限。続きはブラウザが次の範囲を頼んでくる。
+ * 画面が読むのをやめても（サムネを作り終えた・別の動画へ移った）、サーバーは頼まれた範囲の最後まで送り続け、
+ * その分の転送代がかかる（12/10 に 15 分で 1,050 回・380GB 流れた原因）。1 回を区切って、無駄を小さくする
+ */
+const PLAY_MAX_BYTES = 32 * 1024 * 1024;
 
 /** 配信形式（HLS）の目次ファイルとして読む大きさの上限 */
 const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
@@ -59,7 +69,28 @@ export async function GET(request: Request) {
     await primeGigafile(target, referer, jar, request.signal).catch(() => false);
   }
 
-  const range = request.headers.get("range");
+  // use：何のための中継か（再生・サムネ作り・ダウンロードなど）。量を使い道ごとに数え、サムネ作りは送る量を絞る
+  const use = part ? "hls" : relayUse(params.get("use"));
+  // 1 日の上限を超えたら、動画の中継を止める（転送代がかかるので）。画像は小さいので続ける
+  const cap = relayCapBytes();
+  if (cap && use !== "img" && (await relayUsedToday()) >= cap) {
+    return new Response(
+      `今日のサーバー経由の再生・読み込みが上限（${+(cap / 1024 ** 3).toFixed(1)}GB）に達したため、明日（日本時間 0 時）まで止めています（Vercel の転送代を抑えるため）。動画は元のページで開いてください。`,
+      { status: 429, headers: { "cache-control": "no-store" } },
+    );
+  }
+
+  let range = request.headers.get("range");
+  // 1 回に送る量を区切る（ダウンロード・確認は区切らない）。範囲の指定がない・広すぎるときは、上限までに縮める
+  const perRequest = use === "thumb" ? THUMB_MAX_BYTES : use === "play" || use === "hls" || use === "other" ? PLAY_MAX_BYTES : 0;
+  if (perRequest) {
+    const w = parseRange(range);
+    if (!w) {
+      // サムネ作りは範囲の指定がなくても先頭だけ。再生で範囲の指定がないもの（画像・目次など）は、そのまま
+      if (use === "thumb") range = `bytes=0-${perRequest - 1}`;
+    } else if (w.suffix !== undefined) range = `bytes=-${Math.min(w.suffix, perRequest)}`;
+    else if (w.end === undefined || w.end - w.start + 1 > perRequest) range = `bytes=${w.start}-${w.start + perRequest - 1}`;
+  }
   // 目次ファイルは全体が必要なので、部分取得はしない
   const forwardRange = range && extensionOf(target) !== "m3u8" ? range : null;
 
@@ -184,7 +215,16 @@ export async function GET(request: Request) {
     // 全体の大きさがわかっていれば、上の切り出しで部分取得に答えられる
     out.set("accept-ranges", "bytes");
   }
-  out.set("cache-control", "public, max-age=3600");
+  if (use === "thumb" && status === 200 && body) {
+    // 元のサーバーが部分取得に答えず、大きさもわからなかった：先頭の上限の分だけ送って切る
+    body = sliceStream(body, 0, THUMB_MAX_BYTES - 1);
+    out.delete("content-length");
+    out.delete("accept-ranges");
+  }
+  // 中継した量を数える（日ごと・使い道ごと。上限の判断と、何が多いかを調べるため）
+  if (body) body = meter(body, use, target);
+  // private：この人のブラウザにだけ覚えさせる（Vercel の CDN に、鍵付きの中身を覚えさせない）
+  out.set("cache-control", "private, max-age=3600");
   if (download) {
     const name = fileNameFor(finalUrl, type, params.get("name"));
     out.set(

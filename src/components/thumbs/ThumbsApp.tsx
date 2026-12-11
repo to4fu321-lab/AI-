@@ -283,7 +283,7 @@ function describeError(err: unknown): string {
 
 export function proxyUrl(
   item: Pick<MediaItem, "src" | "pageUrl" | "referer" | "cookie">,
-  opts: { download?: boolean; name?: string } = {},
+  opts: { download?: boolean; name?: string; use?: "play" | "thumb" | "dl" | "check" | "img" } = {},
 ) {
   // iframe の中のプレーヤーで見つけた動画は、そのプレーヤーのページを Referer にしないと断られることがある
   const p = new URLSearchParams({ url: item.src, ref: item.referer ?? item.pageUrl });
@@ -291,6 +291,8 @@ export function proxyUrl(
   if (item.cookie) p.set("ck", item.cookie);
   if (opts.download) p.set("dl", "1");
   if (opts.name) p.set("name", opts.name);
+  // 何のための中継か（サーバーが使い道ごとに量を数え、サムネ作りは送る量を絞る）
+  p.set("use", opts.use ?? (opts.download ? "dl" : "play"));
   return `/api/thumbs/media?${p}`;
 }
 
@@ -329,7 +331,7 @@ async function explainPlayback(item: Item, res: Response, code?: number): Promis
   let info = readMediaInfo(head);
   // MP4 の目次（moov）がファイルの後ろにあるときは、末尾も読む
   if (info.container === "mp4" && !info.moovFound && partial && total > head.length) {
-    const r2 = await fetch(proxyUrl(item), { headers: { range: `bytes=-${TAIL_BYTES}` } }).catch(() => null);
+    const r2 = await fetch(proxyUrl(item, { use: "check" }), { headers: { range: `bytes=-${TAIL_BYTES}` } }).catch(() => null);
     if (r2?.status === 206) info = readMediaInfo(head, await readUpTo(r2, TAIL_BYTES));
     else await r2?.body?.cancel().catch(() => {});
   }
@@ -2743,7 +2745,12 @@ function StatusStrip({
   drive: DriveInfo | null | undefined;
   onOpen: (p: Panel) => void;
 }) {
-  const [srv, setSrv] = useState<{ autoSave?: AutoSaveCfg; autoToday?: number; saver?: { active: boolean; hasKey: boolean; seenAt: number | null } } | null>(null);
+  const [srv, setSrv] = useState<{
+    autoSave?: AutoSaveCfg;
+    autoToday?: number;
+    saver?: { active: boolean; hasKey: boolean; seenAt: number | null };
+    relay?: { bytes: number; cap: number; byUse: Record<string, number> } | null;
+  } | null>(null);
   useEffect(() => {
     if (!serverPatrol) return;
     let alive = true;
@@ -2791,6 +2798,27 @@ function StatusStrip({
   if (srv?.saver) {
     const v = srv.saver;
     chips.push(chip("saver", v.active ? "☁️ 保存係 🟢" : v.hasKey && v.seenAt ? "☁️ 保存係 止まっている" : "☁️ 保存係 未設定", v.active ? "on" : v.hasKey && v.seenAt ? "warn" : "off", () => onOpen("save")));
+  }
+  if (srv?.relay) {
+    // 今日のサーバー経由の量（Vercel の転送代がかかる分）。上限に近づいたら黄色にする
+    const r = srv.relay;
+    const gb = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)}GB` : `${Math.round(n / 1024 ** 2)}MB`);
+    const names: Record<string, string> = { play: "再生", thumb: "サムネ", dl: "DL", check: "確認", img: "画像", hls: "配信", other: "その他" };
+    const detail = Object.entries(r.byUse)
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => `${names[k] ?? k} ${gb(v)}`)
+      .join("・");
+    chips.push(
+      chip(
+        "relay",
+        <span title={`今日サーバー経由で送った量（日本時間で区切り）${detail ? `：${detail}` : ""}。上限を超えると明日まで動画の中継を止めます`}>
+          📡 中継 今日 {gb(r.bytes)}
+          {r.cap ? ` / ${gb(r.cap)}` : ""}
+        </span>,
+        r.cap && r.bytes >= r.cap * 0.7 ? "warn" : "off",
+        () => alert(`今日サーバー経由で送った量：${gb(r.bytes)}${r.cap ? `（上限 ${gb(r.cap)}）` : ""}\n${detail || "まだありません"}\n\nサーバー経由の再生・ダウンロードは、その大きさの分だけ Vercel の転送代がかかります。上限を超えると、明日まで動画の中継を止めます。`),
+      ),
+    );
   }
   chips.push(chip("lib", `⭐ 登録 ${sites}`, "off", () => onOpen("library")));
   return <div className="-mx-4 mt-3 flex gap-1.5 overflow-x-auto px-4 pb-0.5 [scrollbar-width:none]">{chips}</div>;
@@ -3158,7 +3186,7 @@ function Thumb({
   const needCapture = item.kind === "video" && !isHls(item) && (!imageSrc || imgFailed) && captured === undefined;
   /** サーバーが長さを調べられなかった動画は、画面で調べる（埋め込み動画は調べられない） */
   const needDuration = item.kind === "video" && !item.duration;
-  const proxied = proxyUrl(item);
+  const proxied = proxyUrl(item, { use: "thumb" });
 
   // 画面に入ったら（少し手前から）作り始める。一度見えたら覚えておく
   useEffect(() => {
@@ -3235,7 +3263,7 @@ function Thumb({
   if (imageSrc && !imgFailed) {
     // 合言葉（Cookie）が要るファイルは、直接では読めないので最初から中継で読む
     const viaProxy = attempt > 0 || (!!item.cookie && imageSrc === item.src);
-    const src = viaProxy ? proxyUrl({ src: imageSrc, pageUrl: item.pageUrl, cookie: imageSrc === item.src ? item.cookie : undefined }) : imageSrc;
+    const src = viaProxy ? proxyUrl({ src: imageSrc, pageUrl: item.pageUrl, cookie: imageSrc === item.src ? item.cookie : undefined }, { use: "img" }) : imageSrc;
     media = (
       // eslint-disable-next-line @next/next/no-img-element -- 外部サイトの任意の画像を出すため next/image は使わない
       <img
@@ -4282,9 +4310,15 @@ function Viewer({
    */
   const diagnose = useCallback(async (code?: number) => {
     try {
-      const res = await fetch(proxyUrl(item), { headers: { range: `bytes=0-${HEAD_BYTES - 1}` } });
+      const res = await fetch(proxyUrl(item, { use: "check" }), { headers: { range: `bytes=0-${HEAD_BYTES - 1}` } });
       if (!res.ok) {
-        const text = (await res.text().catch(() => "")).slice(0, 120);
+        const full = await res.text().catch(() => "");
+        const text = full.slice(0, 120);
+        if (res.status === 429) {
+          // 今日のサーバー経由の量が上限に達した（転送代を抑えるため、明日まで止めている）
+          setPlayError(full || "今日のサーバー経由の再生が上限に達しました。明日もう一度お試しください。");
+          return;
+        }
         if (res.status === 401) {
           setPlayError("パスワードの有効期限が切れました。ページを読み込み直してください。");
           return;
