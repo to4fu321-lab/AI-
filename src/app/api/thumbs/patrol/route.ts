@@ -4,6 +4,7 @@ import { reviveConfigured } from "@/lib/thumbs/revive";
 import { db, dbConfigured } from "@/lib/thumbs/db";
 import { runPatrol } from "@/lib/thumbs/patrol";
 import { saverKey, saverStatus } from "@/lib/thumbs/saver";
+import { relayToday } from "@/lib/thumbs/relayMeter";
 
 /**
  * サーバー側の自動巡回の設定と、たまった結果の受け渡し。
@@ -75,6 +76,7 @@ export async function GET(request: Request) {
       autoToday: await autoCountToday(),
       saveTarget: reviveConfigured(),
       saver: await saverStatus(),
+      relay: await relayToday().catch(() => null),
       removed: Object.keys(removed),
       sites: sites.rows.map((r) => ({ url: r.url, settings: r.settings ?? {}, intervalMin: r.interval_min, lastRun: r.last_run ? Math.round(Number(r.last_run)) : null, lastFound: r.last_found, lastNote: r.last_note })),
       items: items.rows.map((r) => ({ id: r.id, siteUrl: r.site_url, kind: r.kind, data: r.data, foundAt: Math.round(Number(r.found_at)) })),
