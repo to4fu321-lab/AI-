@@ -11,6 +11,12 @@ export const maxDuration = 300;
 
 /** サムネイル作り・長さ調べ（use=thumb）で 1 回に送る量の上限。動画全体を流さないように、頼まれた範囲をここまでに縮める */
 const THUMB_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * 再生（use=play・配信の断片）で 1 回に送る量の上限。続きはブラウザが次の範囲を頼んでくる。
+ * 画面が読むのをやめても（サムネを作り終えた・別の動画へ移った）、サーバーは頼まれた範囲の最後まで送り続け、
+ * その分の転送代がかかる（12/10 に 15 分で 1,050 回・380GB 流れた原因）。1 回を区切って、無駄を小さくする
+ */
+const PLAY_MAX_BYTES = 32 * 1024 * 1024;
 
 /** 配信形式（HLS）の目次ファイルとして読む大きさの上限 */
 const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
@@ -75,12 +81,15 @@ export async function GET(request: Request) {
   }
 
   let range = request.headers.get("range");
-  if (use === "thumb") {
-    // サムネ作り：1 コマ描くのに要るのは一部だけ。範囲の指定がない・広すぎるときは、上限までに縮める
+  // 1 回に送る量を区切る（ダウンロード・確認は区切らない）。範囲の指定がない・広すぎるときは、上限までに縮める
+  const perRequest = use === "thumb" ? THUMB_MAX_BYTES : use === "play" || use === "hls" || use === "other" ? PLAY_MAX_BYTES : 0;
+  if (perRequest) {
     const w = parseRange(range);
-    if (!w) range = `bytes=0-${THUMB_MAX_BYTES - 1}`;
-    else if (w.suffix !== undefined) range = `bytes=-${Math.min(w.suffix, THUMB_MAX_BYTES)}`;
-    else if (w.end === undefined || w.end - w.start + 1 > THUMB_MAX_BYTES) range = `bytes=${w.start}-${w.start + THUMB_MAX_BYTES - 1}`;
+    if (!w) {
+      // サムネ作りは範囲の指定がなくても先頭だけ。再生で範囲の指定がないもの（画像・目次など）は、そのまま
+      if (use === "thumb") range = `bytes=0-${perRequest - 1}`;
+    } else if (w.suffix !== undefined) range = `bytes=-${Math.min(w.suffix, perRequest)}`;
+    else if (w.end === undefined || w.end - w.start + 1 > perRequest) range = `bytes=${w.start}-${w.start + perRequest - 1}`;
   }
   // 目次ファイルは全体が必要なので、部分取得はしない
   const forwardRange = range && extensionOf(target) !== "m3u8" ? range : null;
