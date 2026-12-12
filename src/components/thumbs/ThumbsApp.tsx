@@ -883,8 +883,10 @@ export function ThumbsApp() {
                 exclude: excludesRef.current,
                 gofileToken: gofileTokenRef.current || undefined,
                 resume: current,
-                // ブラウザから送られてきたページの中身（最初の 1 回だけ送る）
-                html: current ? undefined : html,
+                // ブラウザから送られてきたページの中身。続きの回でも送る（最初のページを読み終える前に区切られると、
+                // 続きの回でそのページを読み直す。中身がないとサーバーが元の URL を読みに行き、X などではログイン画面になってしまう）。
+                // 大きなもの（ページを丸ごと取り込んだもの）は最初の 1 回だけ
+                html: !current || (html && html.length < 300_000) ? html : undefined,
                 knownGofile: [...gofileKnown.current.keys()].slice(-MAX_GOFILE_KNOWN),
                 gofilePasswords: Object.keys(gofilePass.current).length ? Object.fromEntries(Object.entries(gofilePass.current).slice(-100)) : undefined,
                 // 前に動画が見つかったページ・投稿は読み直さない（新しく増えた分だけを読む）
