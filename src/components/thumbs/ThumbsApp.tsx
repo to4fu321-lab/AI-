@@ -3306,7 +3306,7 @@ function Thumb({
       {(item.dead || revive) && (
         <span
           className={`absolute left-1 rounded-md font-bold text-white shadow ${video ? "top-1" : small ? "top-4" : "top-7"} ${small ? "px-1 text-[8px]" : "px-1.5 py-0.5 text-[10px]"} ${
-            revive?.status === "saved" ? (revive.target === "device" ? "bg-sky-600/95" : "bg-emerald-600/95") : item.dead ? "bg-neutral-700/95" : "bg-amber-500/95"
+            revive?.status === "saved" ? (revive.target === "device" ? "bg-sky-600/95" : "bg-emerald-600/95") : item.dead ? "bg-neutral-700/95" : revive?.status === "found" && revive.auto ? "bg-indigo-600/95" : "bg-amber-500/95"
           }`}
         >
           {revive?.status === "saved"
@@ -3319,7 +3319,20 @@ function Thumb({
                 : "💾 保存済み"
             : [
                 item.dead ? (small ? "⚠" : "⚠ リンク切れ") : "",
-                revive ? (revive.status === "found" || revive.status === "saving" ? "⏳" : revive.target === "device" ? "📱" : "🔔") : "",
+                revive
+                  ? revive.status === "saving"
+                    ? "⏳"
+                    : revive.status === "found"
+                      ? // 🌙 自動保存が予約したもの（頼んでいない）と、自分で頼んだもの（⏳）を分ける
+                        revive.auto
+                        ? small
+                          ? "🌙"
+                          : "🌙 予約"
+                        : "⏳"
+                      : revive.target === "device"
+                        ? "📱"
+                        : "🔔"
+                  : "",
               ]
                 .filter(Boolean)
                 .join(" ")}
