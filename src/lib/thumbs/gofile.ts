@@ -205,6 +205,9 @@ async function cached(code: string): Promise<GofileResult | null> {
   return row.error ? { files: [], error: row.error } : { files: row.files };
 }
 
+/** 中のフォルダの覚えの鍵の頭（一番上のフォルダの番号と混ざらないように） */
+const SUB = "sub:";
+
 /** 読みかけの印（error の欄に「partial:次のページ:それまでに受け取った数」と書く） */
 const PARTIAL = "partial:";
 /** 読みかけの覚えを使う時間（これより古ければ最初から読み直す） */
@@ -224,6 +227,21 @@ async function partialOf(code: string): Promise<{ files: GofileFile[]; nextPage:
   const [nextPage, seen] = row.error.slice(PARTIAL.length).split(":").map(Number);
   if (!(nextPage > 1)) return null;
   return { files: row.files, nextPage, seen: Number.isFinite(seen) ? seen : 0 };
+}
+
+/** 中のフォルダを読み残したときの印（「partial:0:0」。partialOf・cached はどちらも使わない） */
+const NESTED_PART = `${PARTIAL}0:0`;
+
+/** 中のフォルダを読み残したフォルダで、前の回までに画面へ出したファイル（出し直さないため） */
+async function emittedOf(code: string): Promise<Set<string>> {
+  const pool = await db().catch(() => null);
+  if (!pool) return new Set();
+  const r = await pool
+    .query<{ files: GofileFile[]; error: string | null; age: number }>("select files, error, extract(epoch from now() - at) * 1000 as age from thumbs_gofile_cache where code = $1", [code])
+    .catch(() => null);
+  const row = r?.rows[0];
+  if (row?.error !== NESTED_PART || Number(row.age) > PARTIAL_MS || !Array.isArray(row.files)) return new Set();
+  return new Set(row.files.map((f) => f.src));
 }
 
 async function remember(code: string, files: GofileFile[], error?: string) {
@@ -475,6 +493,32 @@ export async function gofileFiles(
   let rootNext = part?.nextPage ?? 1;
   /** 中のフォルダの続きのページを、時間切れで聞き残した（続きから読み直せないので、読みかけとしても覚えない） */
   let nestedCut = false;
+  /** 時間切れで聞き残したところの数（中のフォルダを「読み終えた」と覚えてよいかを決めるため） */
+  let cuts = 0;
+  /** 中のフォルダを 1 つ読む。読み終えたら、その中身を覚えておく（次の回は聞かずに使う）。大きなフォルダでも、回を重ねれば読み進められる */
+  const visitNested = async (folder: string, level: number): Promise<void> => {
+    if (stop || level > 2 || files.length >= MAX_FOLDER_FILES || signal.aborted || Date.now() < blockedUntil) return;
+    const key = `${SUB}${folder}`;
+    const hit = await cached(key);
+    if (hit && !hit.error) {
+      const have = new Set(files.map((f) => f.src));
+      files.push(...hit.files.filter((f) => !have.has(f.src)).slice(0, MAX_FOLDER_FILES - files.length));
+      return;
+    }
+    // 聞くと区切りの時刻を過ぎそうなら、残りの中のフォルダは次の回に（読み終えたものは覚えてあるので、そこから先を読む）
+    if (Date.now() + GAP_MS + 4000 > stopAt) {
+      nestedCut = true;
+      cuts++;
+      return;
+    }
+    const from = files.length;
+    const errBefore = firstError;
+    const cutsBefore = cuts;
+    await visit(folder, level);
+    if (!stop && !signal.aborted && firstError === errBefore && cuts === cutsBefore && files.length < MAX_FOLDER_FILES) {
+      await remember(key, files.slice(from));
+    }
+  };
   const visit = async (folder: string, level: number, retried = false, pageNo = 1): Promise<void> => {
     if (stop || level > 2 || files.length >= MAX_FOLDER_FILES || signal.aborted || Date.now() < blockedUntil) return;
     const answer = await paced(() => page.evaluate(ASK, folder, token!, password ?? null, pageNo)).catch(
@@ -532,7 +576,7 @@ export async function gofileFiles(
     const got = data.type === "file" ? 0 : Object.keys(children).length;
     const seen = (seenIn.get(folder) ?? 0) + got;
     seenIn.set(folder, seen);
-    for (const n of found.nested) await visit(n, level + 1);
+    for (const n of found.nested) await visitNested(n, level + 1);
     // 続きのページ（ファイルの多いフォルダ）
     // 何も返ってこなかった・新しいファイルがなかった（同じページが返ってきた）ときは、そこで止める
     const more =
@@ -546,7 +590,10 @@ export async function gofileFiles(
     if (more) {
       // 次を聞くと区切りの時刻を過ぎそうなら、ここで切り上げる（一番上のフォルダなら、次の回に続きから）
       if (Date.now() + GAP_MS + 4000 > stopAt) {
-        if (level > 0) nestedCut = true;
+        if (level > 0) {
+          nestedCut = true;
+          cuts++;
+        }
         notes.push(`${folder}：時間切れのため ${pageNo + 1} ページ目からは次の回に`);
         return;
       }
@@ -565,6 +612,11 @@ export async function gofileFiles(
     thumbsLog(`gofile ${id} files=${files.length}（この回 ${files.length - before}・続きは ${rootNext} ページ目から） ${notes.join(" ／ ").slice(0, 300)}`);
     return { files: files.slice(before), more: true };
   }
+  // 中のフォルダを 1 つも読めないうちに時間切れ：空とは覚えず、次の回に読む
+  if (!files.length && nestedCut && !signal.aborted && !stop) {
+    thumbsLog(`gofile ${id} files=0（時間切れ。中のフォルダは次の回に） ${notes.join(" ／ ").slice(0, 300)}`);
+    return { files: [], more: true };
+  }
   if (!files.length) {
     // 消されていた・空だった・有料会員向け・パスワード付きは、しばらく聞き直さない（止められた・断られたは覚えない）
     // パスワードを渡して読めなかったとき（違った）は覚えない（入れ直したら、すぐ聞き直せるように）
@@ -576,8 +628,19 @@ export async function gofileFiles(
     return fail(firstError ?? "error-empty");
   }
   await clearBlockCount();
+  // 中のフォルダを時間切れで読み残した：読めた分を返し、続きは次の回に（読み終えた中のフォルダは覚えてあるので、聞き直さない）
+  // 前の回までに出したものは出し直さない（読み終えた中のフォルダは覚えから毎回入るため）
+  const emitted = await emittedOf(id);
+  const fresh = (list: GofileFile[]) => (emitted.size ? list.filter((f) => !emitted.has(f.src)) : list);
+  if (nestedCut && !signal.aborted && !stop && files.length < MAX_FOLDER_FILES) {
+    await remember(id, files, NESTED_PART);
+    const out = fresh(files.slice(before));
+    thumbsLog(`gofile ${id} files=${files.length}（この回 ${out.length}・中のフォルダの残りは次の回に） ${notes.join(" ／ ").slice(0, 300)}`);
+    return { files: out, more: true };
+  }
   // 中のフォルダの途中で止められた・時間切れ・中断で、全部そろっていないときは覚えない
   if (!firstError && !nestedCut && rootNext === 0 && !signal.aborted) await remember(id, files);
-  thumbsLog(`gofile ${id} files=${files.length}${before ? `（この回 ${files.length - before}）` : ""} ${notes.join(" ／ ").slice(0, 300)}`);
-  return { files: files.slice(before) };
+  const out = fresh(files.slice(before));
+  thumbsLog(`gofile ${id} files=${files.length}${before || emitted.size ? `（この回 ${out.length}）` : ""} ${notes.join(" ／ ").slice(0, 300)}`);
+  return { files: out };
 }
