@@ -174,7 +174,7 @@ const STORAGE_KEY = "thumbs:v1";
 /** 履歴と登録サイトは「すべて消す」をしても残すので、別の場所に保存する */
 const LIBRARY_KEY = "thumbs:library:v1";
 /** サーバーの登録サイトに、取得の設定が残っていなかったときの設定 */
-const FALLBACK_SITE_SETTINGS: CrawlSettings = { depth: 1, maxPages: 60, maxPagination: 5, crossSite: false, render: "auto", kinds: "all", robots: true };
+const FALLBACK_SITE_SETTINGS: CrawlSettings = { depth: 1, maxPages: 60, maxPagination: 5, crossSite: false, render: "auto", kinds: "video", robots: false };
 const MAX_ITEMS = 10000;
 /** 「サイトで開く」に並べるページの数の上限（1 つの取得あたり） */
 const MAX_GATED = 2000;
@@ -598,8 +598,8 @@ export function ThumbsApp() {
   const [maxPagination, setMaxPagination] = useState(50);
   const [crossSite, setCrossSite] = useState(false);
   const [render, setRender] = useState<"auto" | "always" | "off">("auto");
-  const [kinds, setKinds] = useState<"all" | "video" | "image">("all");
-  const [robots, setRobots] = useState(true);
+  const [kinds, setKinds] = useState<"all" | "video" | "image">("video");
+  const [robots, setRobots] = useState(false);
   /** 「Gofile をネット全体から探す」のキーワード（空でもよい） */
   const [huntWord, setHuntWord] = useState("");
   /** 検索から探すとき、ひととおり終わった後に「さらに深く探す」を自動で何回続けるか */
@@ -2353,6 +2353,19 @@ export function ThumbsApp() {
             const n = await setWatch(selectedItems, true);
             setSelectNote(`🔔 ${n} 本を見張ります（消えて、上げ直されたら保存）`);
           }}
+          onCancel={async () => {
+            // 保存済み・保存中のものは残し、保存待ち（⏳・🌙 予約）・見張り（🔔・📱）だけを取り消す
+            const list = selectedItems.filter((i) => {
+              const st = revive.get(rkOf(i) ?? "")?.status;
+              return !!st && st !== "saved" && st !== "saving";
+            });
+            if (!list.length) {
+              setSelectNote("選んだ中に、取り消せる予約・見張りはありません（保存済み・保存中のものは取り消せません）");
+              return;
+            }
+            const n = await setWatch(list, false);
+            setSelectNote(`✕ ${n} 本の予約・見張りを取り消しました${selectedItems.length - list.length ? `（ほか ${selectedItems.length - list.length} 本は予約なし・保存済み・保存中）` : ""}`);
+          }}
           onDevice={async () => {
             const n = await markDevice(selectedItems);
             setSelectNote(`📱 ${n} 本に「復活したら本体に綺麗に保存」の印を付けました`);
@@ -3849,6 +3862,8 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
   const [today, setToday] = useState(0);
   const [usable, setUsable] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelled, setCancelled] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
     void fetch(`/api/thumbs/patrol?since=${Date.now()}`)
@@ -3865,6 +3880,15 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
     };
   }, []);
   if (!cfg) return null;
+  const cancelAll = async () => {
+    if (!confirm("🌙 自動保存の予約（まだ保存していないもの）をすべて取り消しますか？ 保存済みの動画は消えません")) return;
+    setCancelling(true);
+    const d = await fetch("/api/thumbs/revive", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "cancelAuto" }) })
+      .then((r) => r.json() as Promise<{ removed?: number; error?: string }>)
+      .catch(() => ({ error: "通信できませんでした" }) as { removed?: number; error?: string });
+    setCancelling(false);
+    setCancelled(d.error ? `取り消せませんでした（${d.error}）` : `予約を ${d.removed ?? 0} 本取り消しました（画面の 🌙 は少しすると消えます）`);
+  };
   const change = async (patch: Partial<AutoSaveCfg>) => {
     const next = { ...cfg, ...patch };
     setCfg(next);
@@ -3946,6 +3970,12 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
           </p>
         </>
       )}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={cancelling} onClick={() => void cancelAll()} className="rounded-full bg-indigo-600/90 px-3 py-1 font-bold text-white disabled:opacity-50">
+          {cancelling ? "取り消しています…" : "✕ 🌙 予約をすべて取り消す"}
+        </button>
+        {cancelled && <span>{cancelled}</span>}
+      </div>
     </div>
   );
 }
@@ -3960,6 +3990,7 @@ function SelectBar({
   onClose,
   onSave,
   onWatch,
+  onCancel,
   onDevice,
   onRemove,
 }: {
@@ -3971,6 +4002,7 @@ function SelectBar({
   onClose: () => void;
   onSave: () => Promise<void>;
   onWatch: () => Promise<void>;
+  onCancel: () => Promise<void>;
   onDevice: () => Promise<void>;
   onRemove: () => Promise<void>;
 }) {
@@ -4008,6 +4040,9 @@ function SelectBar({
               </button>
               <button type="button" disabled={busy || !count} onClick={run(onDevice)} className={`${btn} bg-sky-500 text-black`}>
                 📱 本体用の印
+              </button>
+              <button type="button" disabled={busy || !count} onClick={run(onCancel)} className={`${btn} bg-indigo-600 text-white`}>
+                ✕ 予約を取り消す
               </button>
             </>
           ) : (
@@ -4419,8 +4454,15 @@ function Viewer({
             <p className="text-[11px] opacity-60">「復活したら保存」は、サーバーの保存先（データベース・Blob）が使えるときだけ使えます</p>
           ) : !key ? (
             <p className="text-[11px] opacity-60">この動画は見分ける手がかりがないため、「復活したら保存」を付けられません</p>
-          ) : row?.status === "found" || row?.status === "saving" ? (
+          ) : row?.status === "saving" ? (
             <p className="text-xs text-emerald-300">⏳ 同じ動画が見つかりました。サーバーに保存しています…</p>
+          ) : row?.status === "found" ? (
+            <div className="space-y-1">
+              <p className="text-xs text-emerald-300">{row.auto ? "🌙 自動保存の予約が入っています（決めた時間に保存します）" : "⏳ 保存待ちです（順に保存します）"}</p>
+              <button type="button" onClick={() => onWatch(item, false)} className="w-full rounded-full bg-white/15 py-2 text-xs font-bold">
+                ✕ この予約を取り消す
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -4593,8 +4635,10 @@ function Viewer({
             onClick={() => onWatch(item, !row)}
             className={`w-full rounded-full py-2 text-xs font-bold ${row ? "bg-amber-500 text-black" : playError ? "bg-amber-500/80 text-black" : "bg-white/10"}`}
           >
-            {row?.status === "found" || row?.status === "saving"
+            {row?.status === "saving"
               ? "⏳ 同じ動画が見つかりました。保存しています…"
+              : row?.status === "found"
+                ? `${row.auto ? "🌙 自動保存の予約" : "⏳ 保存待ち"}：タップで取り消す`
               : row
                 ? "🔔 消えても復活したら保存：オン（タップで外す）"
                 : playError

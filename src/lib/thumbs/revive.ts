@@ -211,6 +211,14 @@ export async function unwatchPrints(fps: string[], withFile: boolean): Promise<n
   return r.rowCount ?? 0;
 }
 
+/** 🌙 自動保存の予約（まだ保存していないもの）をすべて取り消す。取り消した数を返す */
+export async function cancelAutoReserved(): Promise<number> {
+  const pool = await db();
+  if (!pool) return 0;
+  const r = await pool.query("delete from thumbs_revive where auto and status = 'found'");
+  return r.rowCount ?? 0;
+}
+
 /** 見張っている指紋（見張り中・失敗したもの）。巡回・取得の最初に読む */
 /** 見張っているものの一覧（鍵 → 見張りの行）。指紋・URL の鍵のほか、名前の鍵でも引ける */
 export type Watched = Map<string, { fp: string; duration: number | null; byName: boolean }>;
