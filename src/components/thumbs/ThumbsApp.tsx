@@ -3904,6 +3904,10 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
     ["1-7", "夜中だけ（1〜7 時）"],
     ["2-8", "夜中だけ（2〜8 時）"],
     ["22-6", "夜だけ（22〜6 時）"],
+    ["0-12", "0〜12 時"],
+    ["0-15", "0〜15 時"],
+    ["0-18", "0〜18 時"],
+    ["22-15", "22〜翌 15 時"],
   ];
   return (
     <div className="w-full space-y-1.5 rounded-lg bg-indigo-50 px-2.5 py-2 text-[11px] text-indigo-950 dark:bg-indigo-950/30 dark:text-indigo-100">
@@ -3966,7 +3970,7 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
           </div>
           <p className="opacity-75">
             自動巡回（登録サイト）で新しく見つけた動画を、{driveOn ? "📁 Google ドライブ" : "サーバーの保管場所"}に元の画質のまま保存します。
-            見つけたらすぐ予約し、保存は決めた時間に ☁️ 無料の保存係（Google Apps Script）が行います（Vercel は運ばないので通信料はかかりません。保存係が読めなかったものは保存しません）。保存したらプッシュ通知（🌙 自動保存 N 本）でお知らせします。今日の予約 {today} / {cfg.perDay} 本
+            見つけたらすぐ予約し（予約は時間帯に関係なく、巡回のたびに入ります）、保存は決めた時間に ☁️ 無料の保存係（Google Apps Script）が行います（Vercel は運ばないので通信料はかかりません。保存係が読めなかったものは保存しません）。保存したらプッシュ通知（🌙 自動保存 N 本）でお知らせします。今日の予約 {today} / {cfg.perDay} 本
           </p>
         </>
       )}
