@@ -174,7 +174,7 @@ const STORAGE_KEY = "thumbs:v1";
 /** 履歴と登録サイトは「すべて消す」をしても残すので、別の場所に保存する */
 const LIBRARY_KEY = "thumbs:library:v1";
 /** サーバーの登録サイトに、取得の設定が残っていなかったときの設定 */
-const FALLBACK_SITE_SETTINGS: CrawlSettings = { depth: 1, maxPages: 60, maxPagination: 5, crossSite: false, render: "auto", kinds: "all", robots: true };
+const FALLBACK_SITE_SETTINGS: CrawlSettings = { depth: 1, maxPages: 60, maxPagination: 5, crossSite: false, render: "auto", kinds: "video", robots: false };
 const MAX_ITEMS = 10000;
 /** 「サイトで開く」に並べるページの数の上限（1 つの取得あたり） */
 const MAX_GATED = 2000;
@@ -598,8 +598,8 @@ export function ThumbsApp() {
   const [maxPagination, setMaxPagination] = useState(50);
   const [crossSite, setCrossSite] = useState(false);
   const [render, setRender] = useState<"auto" | "always" | "off">("auto");
-  const [kinds, setKinds] = useState<"all" | "video" | "image">("all");
-  const [robots, setRobots] = useState(true);
+  const [kinds, setKinds] = useState<"all" | "video" | "image">("video");
+  const [robots, setRobots] = useState(false);
   /** 「Gofile をネット全体から探す」のキーワード（空でもよい） */
   const [huntWord, setHuntWord] = useState("");
   /** 検索から探すとき、ひととおり終わった後に「さらに深く探す」を自動で何回続けるか */
