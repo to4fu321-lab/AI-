@@ -2353,6 +2353,19 @@ export function ThumbsApp() {
             const n = await setWatch(selectedItems, true);
             setSelectNote(`🔔 ${n} 本を見張ります（消えて、上げ直されたら保存）`);
           }}
+          onCancel={async () => {
+            // 保存済み・保存中のものは残し、保存待ち（⏳・🌙 予約）・見張り（🔔・📱）だけを取り消す
+            const list = selectedItems.filter((i) => {
+              const st = revive.get(rkOf(i) ?? "")?.status;
+              return !!st && st !== "saved" && st !== "saving";
+            });
+            if (!list.length) {
+              setSelectNote("選んだ中に、取り消せる予約・見張りはありません（保存済み・保存中のものは取り消せません）");
+              return;
+            }
+            const n = await setWatch(list, false);
+            setSelectNote(`✕ ${n} 本の予約・見張りを取り消しました${selectedItems.length - list.length ? `（ほか ${selectedItems.length - list.length} 本は予約なし・保存済み・保存中）` : ""}`);
+          }}
           onDevice={async () => {
             const n = await markDevice(selectedItems);
             setSelectNote(`📱 ${n} 本に「復活したら本体に綺麗に保存」の印を付けました`);
@@ -3977,6 +3990,7 @@ function SelectBar({
   onClose,
   onSave,
   onWatch,
+  onCancel,
   onDevice,
   onRemove,
 }: {
@@ -3988,6 +4002,7 @@ function SelectBar({
   onClose: () => void;
   onSave: () => Promise<void>;
   onWatch: () => Promise<void>;
+  onCancel: () => Promise<void>;
   onDevice: () => Promise<void>;
   onRemove: () => Promise<void>;
 }) {
@@ -4025,6 +4040,9 @@ function SelectBar({
               </button>
               <button type="button" disabled={busy || !count} onClick={run(onDevice)} className={`${btn} bg-sky-500 text-black`}>
                 📱 本体用の印
+              </button>
+              <button type="button" disabled={busy || !count} onClick={run(onCancel)} className={`${btn} bg-indigo-600 text-white`}>
+                ✕ 予約を取り消す
               </button>
             </>
           ) : (
