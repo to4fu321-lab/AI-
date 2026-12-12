@@ -7,7 +7,7 @@ import { db } from "./db";
  */
 export interface AutoSave {
   on: boolean;
-  /** 保存する時間帯（日本時間の時。from から to の手前まで。from === to なら一日中） */
+  /** 予約する動画を見つける時間帯（日本時間の時。from から to の手前まで。from === to なら一日中）。この時間に巡回で見つけたものだけを予約し、保存はいつでも行う */
   from: number;
   to: number;
   /** 1 日（日本時間）に自動で保存する本数の上限 */
@@ -49,7 +49,7 @@ export async function storeAutoSave(cfg: AutoSave): Promise<void> {
 /** 日本時間の今の時（0〜23） */
 export const jstHour = (now = Date.now()) => new Date(now + 9 * 3600 * 1000).getUTCHours();
 
-/** 今が保存する時間帯か（from === to なら一日中。0 時をまたぐ指定も可） */
+/** 今が予約する時間帯か（from === to なら一日中。0 時をまたぐ指定も可） */
 export function inWindow(cfg: AutoSave, now = Date.now()): boolean {
   if (cfg.from === cfg.to) return true;
   const h = jstHour(now);

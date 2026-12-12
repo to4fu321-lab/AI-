@@ -46,7 +46,7 @@ export interface ReviveRow {
   driveId: string | null;
   /** device：本体に保存したい印（保存したら知らせる。ドライブは本体に移すまでの一時置き場） */
   target: "device" | null;
-  /** 自動巡回で見つけて、自動で保存の予約に入れたもの（決めた時間帯に保存する） */
+  /** 自動巡回で見つけて、自動で保存の予約に入れたもの（無料の保存係が順に保存する） */
   auto: boolean;
 }
 

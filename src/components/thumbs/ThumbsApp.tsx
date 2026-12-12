@@ -46,7 +46,7 @@ type ReviveRow = {
   driveId?: string | null;
   /** device：本体に綺麗に保存したい印（サーバーは一時保存して知らせる。本体に移したら一時保存を消す） */
   target?: "device" | null;
-  /** 自動巡回で見つけて自動で保存の予約に入れたもの（決めた時間帯にサーバーが保存する） */
+  /** 自動巡回で見つけて自動で保存の予約に入れたもの（無料の保存係が順に保存する） */
   auto?: boolean;
 };
 
@@ -1681,7 +1681,7 @@ export function ThumbsApp() {
     setReviveOn(true);
     setRevive(new Map((data.rows ?? []).map((r) => [r.fp, r])));
     // 巡回・取得で見つけたまま保存されていないものがあれば、今すぐ保存してもらう（巡回を待たずに）
-    // （自動保存の予約は、決めた時間帯に巡回が保存するので、ここでは頼まない）
+    // （自動保存の予約は、無料の保存係が保存するので、ここでは頼まない）
     if (!reviveSaving.current && (data.rows ?? []).some((r) => r.status === "found" && !r.auto)) {
       reviveSaving.current = true;
       void fetch("/api/thumbs/revive", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "save" }) })
@@ -3854,7 +3854,7 @@ function KeepPanel({
 type AutoSaveCfg = { on: boolean; from: number; to: number; perDay: number; maxMB: number };
 
 /**
- * 🌙 自動保存：サーバーの自動巡回で新しく見つけた動画を、決めた時間帯（夜中など）に、元の画質のまま自動で保存する。
+ * 🌙 自動保存：サーバーの自動巡回で決めた時間帯（夜中など）に新しく見つけた動画を、元の画質のまま自動で保存する（保存はいつでも）。
  * 設定はサーバーに置く（どの端末から変えても同じ）
  */
 function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
@@ -3899,7 +3899,7 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
   const sel = "rounded-md border border-neutral-200 bg-white px-1.5 py-0.5 text-neutral-900 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100";
   const windowValue = cfg.from === cfg.to ? "always" : `${cfg.from}-${cfg.to}`;
   const WINDOWS: [string, string][] = [
-    ["always", "いつでも（見つけたらすぐ）"],
+    ["always", "一日中"],
     ["0-6", "夜中だけ（0〜6 時）"],
     ["1-7", "夜中だけ（1〜7 時）"],
     ["2-8", "夜中だけ（2〜8 時）"],
@@ -3921,7 +3921,7 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
         <>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <label className="flex items-center gap-1">
-              保存する時間
+              見つけた時間
               <select
                 value={windowValue}
                 onChange={(e) => {
@@ -3970,7 +3970,7 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
           </div>
           <p className="opacity-75">
             自動巡回（登録サイト）で新しく見つけた動画を、{driveOn ? "📁 Google ドライブ" : "サーバーの保管場所"}に元の画質のまま保存します。
-            見つけたらすぐ予約し（予約は時間帯に関係なく、巡回のたびに入ります）、保存は決めた時間に ☁️ 無料の保存係（Google Apps Script）が行います（Vercel は運ばないので通信料はかかりません。保存係が読めなかったものは保存しません）。保存したらプッシュ通知（🌙 自動保存 N 本）でお知らせします。今日の予約 {today} / {cfg.perDay} 本
+            「見つけた時間」に巡回で見つけた動画だけを予約し、保存は時間に関係なく、すぐに ☁️ 無料の保存係（Google Apps Script）が順に行います（Vercel は運ばないので通信料はかかりません。保存係が読めなかったものは保存しません）。保存したらプッシュ通知（🌙 自動保存 N 本）でお知らせします。今日の予約 {today} / {cfg.perDay} 本
           </p>
         </>
       )}
@@ -4462,7 +4462,7 @@ function Viewer({
             <p className="text-xs text-emerald-300">⏳ 同じ動画が見つかりました。サーバーに保存しています…</p>
           ) : row?.status === "found" ? (
             <div className="space-y-1">
-              <p className="text-xs text-emerald-300">{row.auto ? "🌙 自動保存の予約が入っています（決めた時間に保存します）" : "⏳ 保存待ちです（順に保存します）"}</p>
+              <p className="text-xs text-emerald-300">{row.auto ? "🌙 自動保存の予約が入っています（順に保存します）" : "⏳ 保存待ちです（順に保存します）"}</p>
               <button type="button" onClick={() => onWatch(item, false)} className="w-full rounded-full bg-white/15 py-2 text-xs font-bold">
                 ✕ この予約を取り消す
               </button>
