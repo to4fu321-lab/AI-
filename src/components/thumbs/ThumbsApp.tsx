@@ -883,8 +883,10 @@ export function ThumbsApp() {
                 exclude: excludesRef.current,
                 gofileToken: gofileTokenRef.current || undefined,
                 resume: current,
-                // ブラウザから送られてきたページの中身（最初の 1 回だけ送る）
-                html: current ? undefined : html,
+                // ブラウザから送られてきたページの中身。続きの回でも送る（最初のページを読み終える前に区切られると、
+                // 続きの回でそのページを読み直す。中身がないとサーバーが元の URL を読みに行き、X などではログイン画面になってしまう）。
+                // 大きなもの（ページを丸ごと取り込んだもの）は最初の 1 回だけ
+                html: !current || (html && html.length < 300_000) ? html : undefined,
                 knownGofile: [...gofileKnown.current.keys()].slice(-MAX_GOFILE_KNOWN),
                 gofilePasswords: Object.keys(gofilePass.current).length ? Object.fromEntries(Object.entries(gofilePass.current).slice(-100)) : undefined,
                 // 前に動画が見つかったページ・投稿は読み直さない（新しく増えた分だけを読む）
@@ -1398,10 +1400,20 @@ export function ThumbsApp() {
       setFormError("URL を入力してください（例: https://example.com/gallery/ ・ gofile.io/d/AbC12x）");
       return;
     }
-    setFormError(null);
+    // X の検索・ハッシュタグ・タイムラインは、ログインしていないと見られない（サーバーはログインしていないので読めない）。
+    // 1 件の投稿（/status/番号）は読めるので、それ以外だけ止めて、ブックマークを使う方法を案内する
+    const xWall = valid.filter((u) => isXLoginWall(u));
+    if (xWall.length) {
+      setFormError(
+        "X の検索結果はログインが必要なため、このアプリのサーバーからは読めません。下の「𝕏 で最新の置き場のリンクを探す」で X を開き（あなたのブラウザでログインして）、ブックマーク「X から Gofile を集める」を押して集めてください。1 件の投稿の URL（x.com/…/status/番号）ならそのまま読めます",
+      );
+      if (xWall.length === valid.length && !gofile.length) return;
+    }
+    const rest = valid.filter((u) => !isXLoginWall(u));
+    if (!xWall.length) setFormError(null);
     setInput("");
     if (gofile.length) startGofileList(gofile);
-    for (const u of valid) void startJob(u);
+    for (const u of rest) void startJob(u);
   };
 
   /**
@@ -3306,7 +3318,7 @@ function Thumb({
       {(item.dead || revive) && (
         <span
           className={`absolute left-1 rounded-md font-bold text-white shadow ${video ? "top-1" : small ? "top-4" : "top-7"} ${small ? "px-1 text-[8px]" : "px-1.5 py-0.5 text-[10px]"} ${
-            revive?.status === "saved" ? (revive.target === "device" ? "bg-sky-600/95" : "bg-emerald-600/95") : item.dead ? "bg-neutral-700/95" : "bg-amber-500/95"
+            revive?.status === "saved" ? (revive.target === "device" ? "bg-sky-600/95" : "bg-emerald-600/95") : item.dead ? "bg-neutral-700/95" : revive?.status === "found" && revive.auto ? "bg-indigo-600/95" : "bg-amber-500/95"
           }`}
         >
           {revive?.status === "saved"
@@ -3319,7 +3331,20 @@ function Thumb({
                 : "💾 保存済み"
             : [
                 item.dead ? (small ? "⚠" : "⚠ リンク切れ") : "",
-                revive ? (revive.status === "found" || revive.status === "saving" ? "⏳" : revive.target === "device" ? "📱" : "🔔") : "",
+                revive
+                  ? revive.status === "saving"
+                    ? "⏳"
+                    : revive.status === "found"
+                      ? // 🌙 自動保存が予約したもの（頼んでいない）と、自分で頼んだもの（⏳）を分ける
+                        revive.auto
+                        ? small
+                          ? "🌙"
+                          : "🌙 予約"
+                        : "⏳"
+                      : revive.target === "device"
+                        ? "📱"
+                        : "🔔"
+                  : "",
               ]
                 .filter(Boolean)
                 .join(" ")}
@@ -3487,6 +3512,18 @@ function VideoPlayer({ item, onGiveUp, onStage }: { item: Item; onGiveUp: (code?
       className="max-h-full max-w-full rounded-lg bg-black"
     />
   );
+}
+
+/** X の、ログインしないと見られないページ（検索・ハッシュタグ・ホーム・おすすめなど）。1 件の投稿（/status/番号）は含まない */
+function isXLoginWall(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (!/^(?:www\.|mobile\.)?(?:x|twitter)\.com$/i.test(u.hostname)) return false;
+    if (/\/status(?:es)?\/\d/.test(u.pathname)) return false;
+    return /^\/(?:search|hashtag|explore|home|i\/(?:flow|jf|lists|bookmarks|timeline))(?:\/|$)/i.test(u.pathname);
+  } catch {
+    return false;
+  }
 }
 
 /** 「復活したら保存」の保存先（Google ドライブ・Vercel Blob）の表示と、Google ドライブをつなぐ・切る */
@@ -3905,7 +3942,7 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
           </div>
           <p className="opacity-75">
             自動巡回（登録サイト）で新しく見つけた動画を、{driveOn ? "📁 Google ドライブ" : "サーバーの保管場所"}に元の画質のまま保存します。
-            見つけたらすぐ予約し、保存は決めた時間に行います。保存したらプッシュ通知（🌙 自動保存 N 本）でお知らせします。今日の予約 {today} / {cfg.perDay} 本
+            見つけたらすぐ予約し、保存は決めた時間に ☁️ 無料の保存係（Google Apps Script）が行います（Vercel は運ばないので通信料はかかりません。保存係が読めなかったものは保存しません）。保存したらプッシュ通知（🌙 自動保存 N 本）でお知らせします。今日の予約 {today} / {cfg.perDay} 本
           </p>
         </>
       )}

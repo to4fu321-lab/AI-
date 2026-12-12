@@ -65,9 +65,16 @@ export function variantKey(item: Keyed): string | null {
       }
       return out.replace(/^[_\-. ]+|[_\-. ]+$/g, "").toLowerCase();
     };
-    let stem = clean(decodeURIComponent(file.replace(VIDEO_EXT_RE, "")));
+    const raw = decodeURIComponent(file.replace(VIDEO_EXT_RE, ""));
+    let stem = clean(raw);
+    // ファイル名に画質・形式の言葉がない（a.mp4 のような普通の名前）なら、同じ名前でも別のフォルダにあれば別の動画として扱う
+    // （共有サービスでは、別々のファイルが同じ名前 IMG_0001.mp4 などで並ぶことが多い）。
+    // フォルダ名からも画質の言葉は除くので、/720/a.mp4 と /480/a.mp4 は今までどおり同じ動画の画質違い
+    const plain = stem === raw.replace(/^[_\-. ]+|[_\-. ]+$/g, "").toLowerCase();
     for (let up = 0; !stem && up < 2 && parts.length; up++) stem = clean(decodeURIComponent(parts.pop()!));
-    return stem ? `${item.pageUrl}\n${stem}${meaningfulQuery(u)}` : null;
+    if (!stem) return null;
+    const dir = plain ? parts.map((p) => clean(decodeURIComponent(p))).filter(Boolean).join("/") : "";
+    return `${item.pageUrl}\n${dir ? `${dir}/` : ""}${stem}${meaningfulQuery(u)}`;
   } catch {
     return null;
   }

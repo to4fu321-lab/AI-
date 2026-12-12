@@ -1,7 +1,6 @@
 import { saverActive } from "@/lib/thumbs/saver";
 import { guardApi } from "@/lib/access/locks";
 import { dbConfigured } from "@/lib/thumbs/db";
-import { inWindow, loadAutoSave } from "@/lib/thumbs/autoSave";
 import { isPrint, listRevive, reservePrints, reviveConfigured, saveFound, setTarget, unwatchPrints, watchPrints } from "@/lib/thumbs/revive";
 
 /**
@@ -82,11 +81,10 @@ export async function POST(request: Request) {
     if (body.action === "unwatch") return Response.json({ removed: await unwatchPrints(fps, false) });
     if (body.action === "delete") return Response.json({ removed: await unwatchPrints(fps, true) });
     if (body.action === "save") {
-      // 自動保存の予約は、決めた時間帯（夜中など）のときだけ
-      const auto = await loadAutoSave();
+      // 🌙 自動保存の予約は、Vercel では運ばない（無料の保存係だけが運ぶ）
       // 無料の保存係（Google Apps Script）が動いていれば、そちらが運ぶ（Vercel は、そちらで読めなかったものだけ）
       const gasOnly = await saverActive().catch(() => false);
-      return Response.json(await saveFound((maxDuration - 20) * 1000, { skipAuto: !auto.on || !inWindow(auto), gasOnly }));
+      return Response.json(await saveFound((maxDuration - 20) * 1000, { skipAuto: true, gasOnly }));
     }
     return Response.json({ error: "action が正しくありません" }, { status: 400 });
   } catch (err) {

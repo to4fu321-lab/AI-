@@ -341,6 +341,16 @@ function fillThumbs(
  * 同じページにある「同じ動画の画質・形式違い」（a_720p.mp4・a_480p.mp4・a/master.m3u8、合言葉だけ違う URL）を 1 つにまとめる。
  * 残すのは、どの端末でも再生・保存しやすい MP4 → 画質の高いもの → 先に見つけたもの、の順
  */
+/** X のログイン画面（ログインしていないと、検索などはここへ転送される） */
+function isXLoginPage(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return /^(?:www\.)?(?:x|twitter)\.com$/i.test(u.hostname) && /^\/i\/(?:flow\/login|jf\/onboarding)/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function pickVariants(items: MediaItem[]): MediaItem[] {
   const score = (m: MediaItem) => {
     const mp4 = /\.(?:mp4|m4v|mov)$/i.test(new URL(m.src).pathname) ? 100000 : 0;
@@ -926,6 +936,8 @@ export async function* crawl(
 
   /** 中身を聞いた Gofile のフォルダ */
   const seenGofile = new Set<string>();
+  /** 読み切れず、続きが残っている Gofile のフォルダ（後回しにする） */
+  const unfinishedGofile = new Set<string>();
   /** Gofile のフォルダの中身を、画像・動画の一覧にする（1 ページあたり 10 フォルダまで） */
   /** Gofile をブラウザで開いても読めなかった（この実行では、もうブラウザでは開かない。時間がかかるだけなので） */
   let gofileBrowserFailed = false;
@@ -933,7 +945,11 @@ export async function* crawl(
     ids: string[],
     allowBrowser = true,
   ): Promise<{ media: MediaItem[]; error?: string; detail?: string; locked: { id: string; why: "need" | "wrong" }[]; more: string[] }> => {
-    const todo = ids.filter((id) => !seenGofile.has(id) && !knownGofile.has(id)).slice(0, 10);
+    // 前の回に読み切れなかった大きなフォルダは後回しにする（ほかのフォルダが、いつまでも読まれないままにならないように）
+    const todo = ids
+      .filter((id) => !seenGofile.has(id) && !knownGofile.has(id))
+      .sort((a, b) => Number(unfinishedGofile.has(a)) - Number(unfinishedGofile.has(b)))
+      .slice(0, 10);
     const media: MediaItem[] = [];
     const locked: { id: string; why: "need" | "wrong" }[] = [];
     /** 読み切れず、続きのページが残ったフォルダ（次の回に続きから読む） */
@@ -955,7 +971,10 @@ export async function* crawl(
         hardAt - 15000,
       ).catch(() => ({ files: [], error: "Gofile に接続できませんでした" }));
       if (r.locked) locked.push({ id, why: r.locked });
-      if (r.more) more.push(id);
+      if (r.more) {
+        more.push(id);
+        unfinishedGofile.add(id);
+      } else unfinishedGofile.delete(id);
       error ??= r.error;
       detail ??= r.detail;
       if (r.error && browserOk && /ブラウザ/.test(r.detail ?? "")) gofileBrowserFailed = true;
@@ -1822,7 +1841,9 @@ export async function* crawl(
       if (item.root) {
         const message = renderError
           ? `ブラウザで開けませんでした（${renderError.slice(0, 80)}）`
-          : r && pageMedia.length <= 2 && links.length < 3 && !pageMedia.some((m) => m.kind !== "image")
+          : isXLoginPage(finalUrl)
+            ? "X にログインを求められました（X の検索・タイムラインは、このアプリのサーバーからは読めません）。「𝕏 で最新の置き場のリンクを探す」で X を開き、ブックマーク「X から Gofile を集める」で集めてください"
+            : r && pageMedia.length <= 2 && links.length < 3 && !pageMedia.some((m) => m.kind !== "image")
             ? "ブラウザで開いても画像・動画が見つかりませんでした（ログインが必要なページかもしれません）"
             : !r && pageMedia.length <= 2 && extracted.clientRendered
               ? "このページは画像を JavaScript で後から読み込むため、取れない画像があります（「ブラウザで開く」を試してください）"

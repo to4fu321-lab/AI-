@@ -6,7 +6,7 @@ import { thumbsLog } from "./safeFetch";
 import { usableTokens } from "./gofileTokens";
 import { pushAll } from "./push";
 import { noticeFound, reservePrints, reviveConfigured, saveFound, watchedPrints, type Watched } from "./revive";
-import { autoCountToday, inWindow, loadAutoSave } from "./autoSave";
+import { autoCountToday, loadAutoSave } from "./autoSave";
 import { reviveKeyOf } from "./reviveKey";
 import type { CrawlOptions, MediaItem } from "./types";
 
@@ -173,12 +173,12 @@ export async function runPatrol(budgetMs: number, force = false): Promise<{ ran:
     }
   }
   // 見張っていた動画が見つかっていれば、残りの時間で保存する（今回見つけたもの・前に見つけて保存しきれなかったもの）
-  // 自動保存の予約は、決めた時間帯（夜中など）のときだけ保存する
+  // 🌙 自動保存の予約は Vercel では運ばない（無料の保存係が、決めた時間帯に運ぶ）
   const left = budgetMs - (Date.now() - started);
   if (left > 40000) {
     // 無料の保存係（Google Apps Script）が動いていれば、そちらが運ぶ（Vercel は、そちらで読めなかったものだけ）
     const gasOnly = await saverActive().catch(() => false);
-    const r = await saveFound(left - 20000, { skipAuto: !autoSave || !inWindow(autoSave), gasOnly }).catch(() => ({ saved: 0, failed: 0 }));
+    const r = await saveFound(left - 20000, { skipAuto: true, gasOnly }).catch(() => ({ saved: 0, failed: 0 }));
     if (r.saved || r.failed || revived) thumbsLog(`revive 見つけた ${revived} 件・保存 ${r.saved} 件・失敗 ${r.failed} 件`);
   }
   // 2 週間たったものは捨てる（画面が受け取り済みのはずなので）
