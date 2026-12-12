@@ -1,7 +1,7 @@
 import { saverActive } from "@/lib/thumbs/saver";
 import { guardApi } from "@/lib/access/locks";
 import { dbConfigured } from "@/lib/thumbs/db";
-import { isPrint, listRevive, reservePrints, reviveConfigured, saveFound, setTarget, unwatchPrints, watchPrints } from "@/lib/thumbs/revive";
+import { isPrint, listRevive, reservePrints, reviveConfigured, saveFound, setTarget, unwatchPrints, watchPrints, cancelAutoReserved } from "@/lib/thumbs/revive";
 
 /**
  * 「復活したら保存」の窓口。
@@ -79,6 +79,7 @@ export async function POST(request: Request) {
     }
     if (body.action === "target") return Response.json({ changed: await setTarget(fps, targetOf(body.target) ?? null) });
     if (body.action === "unwatch") return Response.json({ removed: await unwatchPrints(fps, false) });
+    if (body.action === "cancelAuto") return Response.json({ removed: await cancelAutoReserved() });
     if (body.action === "delete") return Response.json({ removed: await unwatchPrints(fps, true) });
     if (body.action === "save") {
       // 🌙 自動保存の予約は、Vercel では運ばない（無料の保存係だけが運ぶ）

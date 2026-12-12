@@ -3849,6 +3849,8 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
   const [today, setToday] = useState(0);
   const [usable, setUsable] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelled, setCancelled] = useState<string | null>(null);
   useEffect(() => {
     let alive = true;
     void fetch(`/api/thumbs/patrol?since=${Date.now()}`)
@@ -3865,6 +3867,15 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
     };
   }, []);
   if (!cfg) return null;
+  const cancelAll = async () => {
+    if (!confirm("🌙 自動保存の予約（まだ保存していないもの）をすべて取り消しますか？ 保存済みの動画は消えません")) return;
+    setCancelling(true);
+    const d = await fetch("/api/thumbs/revive", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "cancelAuto" }) })
+      .then((r) => r.json() as Promise<{ removed?: number; error?: string }>)
+      .catch(() => ({ error: "通信できませんでした" }) as { removed?: number; error?: string });
+    setCancelling(false);
+    setCancelled(d.error ? `取り消せませんでした（${d.error}）` : `予約を ${d.removed ?? 0} 本取り消しました（画面の 🌙 は少しすると消えます）`);
+  };
   const change = async (patch: Partial<AutoSaveCfg>) => {
     const next = { ...cfg, ...patch };
     setCfg(next);
@@ -3946,6 +3957,12 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
           </p>
         </>
       )}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={cancelling} onClick={() => void cancelAll()} className="rounded-full bg-indigo-600/90 px-3 py-1 font-bold text-white disabled:opacity-50">
+          {cancelling ? "取り消しています…" : "✕ 🌙 予約をすべて取り消す"}
+        </button>
+        {cancelled && <span>{cancelled}</span>}
+      </div>
     </div>
   );
 }
@@ -4419,8 +4436,15 @@ function Viewer({
             <p className="text-[11px] opacity-60">「復活したら保存」は、サーバーの保存先（データベース・Blob）が使えるときだけ使えます</p>
           ) : !key ? (
             <p className="text-[11px] opacity-60">この動画は見分ける手がかりがないため、「復活したら保存」を付けられません</p>
-          ) : row?.status === "found" || row?.status === "saving" ? (
+          ) : row?.status === "saving" ? (
             <p className="text-xs text-emerald-300">⏳ 同じ動画が見つかりました。サーバーに保存しています…</p>
+          ) : row?.status === "found" ? (
+            <div className="space-y-1">
+              <p className="text-xs text-emerald-300">{row.auto ? "🌙 自動保存の予約が入っています（決めた時間に保存します）" : "⏳ 保存待ちです（順に保存します）"}</p>
+              <button type="button" onClick={() => onWatch(item, false)} className="w-full rounded-full bg-white/15 py-2 text-xs font-bold">
+                ✕ この予約を取り消す
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -4593,8 +4617,10 @@ function Viewer({
             onClick={() => onWatch(item, !row)}
             className={`w-full rounded-full py-2 text-xs font-bold ${row ? "bg-amber-500 text-black" : playError ? "bg-amber-500/80 text-black" : "bg-white/10"}`}
           >
-            {row?.status === "found" || row?.status === "saving"
+            {row?.status === "saving"
               ? "⏳ 同じ動画が見つかりました。保存しています…"
+              : row?.status === "found"
+                ? `${row.auto ? "🌙 自動保存の予約" : "⏳ 保存待ち"}：タップで取り消す`
               : row
                 ? "🔔 消えても復活したら保存：オン（タップで外す）"
                 : playError
