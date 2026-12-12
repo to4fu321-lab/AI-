@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { db } from "./db";
 import { driveTarget, startDriveUpload } from "./drive";
-import { inWindow, loadAutoSave } from "./autoSave";
+import { loadAutoSave } from "./autoSave";
 import { driveName, MAX_BYTES, notifySaved, STUCK_MS } from "./revive";
 import { safeEqual } from "@/lib/access/locks";
 import { thumbsLog } from "./safeFetch";
@@ -101,7 +101,8 @@ export async function takeJob(): Promise<SaverJob | null> {
   if (!(await driveTarget())) return null; // ドライブがつながっていなければ、運べない
   await pool.query(`update thumbs_revive set status = 'found' where status = 'saving' and updated_at < now() - make_interval(secs => $1)`, [STUCK_MS / 1000]);
   const auto = await loadAutoSave();
-  const skipAuto = !auto.on || !inWindow(auto);
+  // 🌙 自動保存の予約は、いつでも運ぶ（時間帯は「どの時間に見つけたものを予約するか」に使う）
+  const skipAuto = !auto.on;
   const row = (
     await pool.query<{ fp: string; found_src: string; found_referer: string | null; found_cookie: string | null }>(
       `update thumbs_revive set status = 'saving', updated_at = now(), tries = tries + 1

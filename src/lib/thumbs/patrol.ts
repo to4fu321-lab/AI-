@@ -6,7 +6,7 @@ import { thumbsLog } from "./safeFetch";
 import { usableTokens } from "./gofileTokens";
 import { pushAll } from "./push";
 import { noticeFound, reservePrints, reviveConfigured, saveFound, watchedPrints, type Watched } from "./revive";
-import { autoCountToday, loadAutoSave } from "./autoSave";
+import { autoCountToday, inWindow, loadAutoSave } from "./autoSave";
 import { reviveKeyOf } from "./reviveKey";
 import type { CrawlOptions, MediaItem } from "./types";
 
@@ -154,8 +154,8 @@ export async function runPatrol(budgetMs: number, force = false): Promise<{ ran:
     }).catch(() => 0);
     if (sent) thumbsLog(`push 新着 ${total} 件を ${sent} 台に通知`);
   }
-  // 自動保存：今日の上限まで、大きすぎないものを予約に入れる
-  if (autoSave?.on && autoNew.length) {
+  // 自動保存：決めた時間帯（夜中など）に見つけたものだけを、今日の上限まで・大きすぎないものを予約に入れる（保存はいつでも）
+  if (autoSave?.on && autoNew.length && inWindow(autoSave)) {
     const room = autoSave.perDay - (await autoCountToday());
     const ok = autoNew.filter((m) => {
       const size = m.size ?? (Number(/^(\d+):/.exec(m.fp ?? "")?.[1]) || 0);
@@ -173,7 +173,7 @@ export async function runPatrol(budgetMs: number, force = false): Promise<{ ran:
     }
   }
   // 見張っていた動画が見つかっていれば、残りの時間で保存する（今回見つけたもの・前に見つけて保存しきれなかったもの）
-  // 🌙 自動保存の予約は Vercel では運ばない（無料の保存係が、決めた時間帯に運ぶ）
+  // 🌙 自動保存の予約は Vercel では運ばない（無料の保存係が運ぶ）
   const left = budgetMs - (Date.now() - started);
   if (left > 40000) {
     // 無料の保存係（Google Apps Script）が動いていれば、そちらが運ぶ（Vercel は、そちらで読めなかったものだけ）
