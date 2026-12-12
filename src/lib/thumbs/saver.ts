@@ -163,6 +163,7 @@ export async function finishJob(fp: string, fileId: string, size: number, type: 
 /**
  * (5) 保存できなかった。
  * blocked：元のサイトが Apps Script（Google のサーバー）を断った → 印 "gas:" を付けて Vercel に回す
+ *   （🌙 自動保存の予約は Vercel では運ばないので、そこで失敗にする）
  * final：やり直しても無駄（大きすぎる など）
  */
 export async function failJob(fp: string, error: string, blocked: boolean, final = false): Promise<void> {
@@ -170,8 +171,8 @@ export async function failJob(fp: string, error: string, blocked: boolean, final
   if (!pool) return;
   const note = `${blocked ? "gas:" : ""}${error}`.slice(0, 200);
   await pool.query(
-    `update thumbs_revive set status = case when $3 or tries >= 3 then 'failed' else 'found' end, note = $2, updated_at = now() where fp = $1 and status = 'saving'`,
-    [fp, note, final],
+    `update thumbs_revive set status = case when $3 or tries >= 3 or ($4 and auto) then 'failed' else 'found' end, note = $2, updated_at = now() where fp = $1 and status = 'saving'`,
+    [fp, note, final, blocked],
   );
   thumbsLog(`saver failed ${fp} ${note}`);
 }

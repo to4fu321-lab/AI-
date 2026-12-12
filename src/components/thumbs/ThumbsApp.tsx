@@ -3918,7 +3918,7 @@ function AutoSavePanel({ driveOn }: { driveOn: boolean }) {
           </div>
           <p className="opacity-75">
             自動巡回（登録サイト）で新しく見つけた動画を、{driveOn ? "📁 Google ドライブ" : "サーバーの保管場所"}に元の画質のまま保存します。
-            見つけたらすぐ予約し、保存は決めた時間に行います。保存したらプッシュ通知（🌙 自動保存 N 本）でお知らせします。今日の予約 {today} / {cfg.perDay} 本
+            見つけたらすぐ予約し、保存は決めた時間に ☁️ 無料の保存係（Google Apps Script）が行います（Vercel は運ばないので通信料はかかりません。保存係が読めなかったものは保存しません）。保存したらプッシュ通知（🌙 自動保存 N 本）でお知らせします。今日の予約 {today} / {cfg.perDay} 本
           </p>
         </>
       )}

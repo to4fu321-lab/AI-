@@ -293,6 +293,7 @@ export async function notifySaved(forDevice: string[], autoSaved: number): Promi
 
 /**
  * 保存待ちの動画を、Vercel のサーバーで保存する。
+ * skipAuto：🌙 自動保存の予約は飛ばす（今は常に true。自動保存は無料の保存係だけが運び、Vercel は運ばない）
  * gasOnly：Google Apps Script（無料の保存係）が動いているときは、そちらで保存できなかったもの（印 "gas:"）だけを引き受ける
  */
 export async function saveFound(budgetMs: number, opts: { skipAuto?: boolean; gasOnly?: boolean } = {}): Promise<{ saved: number; failed: number }> {
