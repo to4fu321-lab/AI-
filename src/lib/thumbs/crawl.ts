@@ -341,6 +341,16 @@ function fillThumbs(
  * 同じページにある「同じ動画の画質・形式違い」（a_720p.mp4・a_480p.mp4・a/master.m3u8、合言葉だけ違う URL）を 1 つにまとめる。
  * 残すのは、どの端末でも再生・保存しやすい MP4 → 画質の高いもの → 先に見つけたもの、の順
  */
+/** X のログイン画面（ログインしていないと、検索などはここへ転送される） */
+function isXLoginPage(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return /^(?:www\.)?(?:x|twitter)\.com$/i.test(u.hostname) && /^\/i\/(?:flow\/login|jf\/onboarding)/.test(u.pathname);
+  } catch {
+    return false;
+  }
+}
+
 function pickVariants(items: MediaItem[]): MediaItem[] {
   const score = (m: MediaItem) => {
     const mp4 = /\.(?:mp4|m4v|mov)$/i.test(new URL(m.src).pathname) ? 100000 : 0;
@@ -1822,7 +1832,9 @@ export async function* crawl(
       if (item.root) {
         const message = renderError
           ? `ブラウザで開けませんでした（${renderError.slice(0, 80)}）`
-          : r && pageMedia.length <= 2 && links.length < 3 && !pageMedia.some((m) => m.kind !== "image")
+          : isXLoginPage(finalUrl)
+            ? "X にログインを求められました（X の検索・タイムラインは、このアプリのサーバーからは読めません）。「𝕏 で最新の置き場のリンクを探す」で X を開き、ブックマーク「X から Gofile を集める」で集めてください"
+            : r && pageMedia.length <= 2 && links.length < 3 && !pageMedia.some((m) => m.kind !== "image")
             ? "ブラウザで開いても画像・動画が見つかりませんでした（ログインが必要なページかもしれません）"
             : !r && pageMedia.length <= 2 && extracted.clientRendered
               ? "このページは画像を JavaScript で後から読み込むため、取れない画像があります（「ブラウザで開く」を試してください）"

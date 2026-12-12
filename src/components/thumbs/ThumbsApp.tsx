@@ -1398,10 +1398,20 @@ export function ThumbsApp() {
       setFormError("URL を入力してください（例: https://example.com/gallery/ ・ gofile.io/d/AbC12x）");
       return;
     }
-    setFormError(null);
+    // X の検索・ハッシュタグ・タイムラインは、ログインしていないと見られない（サーバーはログインしていないので読めない）。
+    // 1 件の投稿（/status/番号）は読めるので、それ以外だけ止めて、ブックマークを使う方法を案内する
+    const xWall = valid.filter((u) => isXLoginWall(u));
+    if (xWall.length) {
+      setFormError(
+        "X の検索結果はログインが必要なため、このアプリのサーバーからは読めません。下の「𝕏 で最新の置き場のリンクを探す」で X を開き（あなたのブラウザでログインして）、ブックマーク「X から Gofile を集める」を押して集めてください。1 件の投稿の URL（x.com/…/status/番号）ならそのまま読めます",
+      );
+      if (xWall.length === valid.length && !gofile.length) return;
+    }
+    const rest = valid.filter((u) => !isXLoginWall(u));
+    if (!xWall.length) setFormError(null);
     setInput("");
     if (gofile.length) startGofileList(gofile);
-    for (const u of valid) void startJob(u);
+    for (const u of rest) void startJob(u);
   };
 
   /**
@@ -3500,6 +3510,18 @@ function VideoPlayer({ item, onGiveUp, onStage }: { item: Item; onGiveUp: (code?
       className="max-h-full max-w-full rounded-lg bg-black"
     />
   );
+}
+
+/** X の、ログインしないと見られないページ（検索・ハッシュタグ・ホーム・おすすめなど）。1 件の投稿（/status/番号）は含まない */
+function isXLoginWall(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (!/^(?:www\.|mobile\.)?(?:x|twitter)\.com$/i.test(u.hostname)) return false;
+    if (/\/status(?:es)?\/\d/.test(u.pathname)) return false;
+    return /^\/(?:search|hashtag|explore|home|i\/(?:flow|jf|lists|bookmarks|timeline))(?:\/|$)/i.test(u.pathname);
+  } catch {
+    return false;
+  }
 }
 
 /** 「復活したら保存」の保存先（Google ドライブ・Vercel Blob）の表示と、Google ドライブをつなぐ・切る */
